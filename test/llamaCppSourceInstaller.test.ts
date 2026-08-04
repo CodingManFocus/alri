@@ -82,6 +82,7 @@ test("builds, verifies, records source provenance, selects, and reuses", async (
   const provenance = JSON.parse(provenanceContents) as Record<string, unknown>;
   assert.equal(provenance.requestedTag, "b10250");
   assert.equal(provenance.commitSha, firstCommit);
+  assert.equal(provenance.buildDialect, "ggmlTools");
   assert.equal(
     installed.manifest.assets[0]?.sha256,
     createHash("sha256").update(provenanceContents).digest("hex"),
@@ -179,6 +180,44 @@ test("rejects a checkout whose exact tag resolves to another commit", async () =
   );
   assert.deepEqual(
     executor.records.map(({ command }) => command.arguments[0]),
+    ["clone", "rev-parse", "rev-parse"],
+  );
+});
+
+test("rejects unsupported tags before cloning and detects dialect only after tag verification", async () => {
+  const rootDirectory = await mkdtemp(join(tmpdir(), "alri-source-dialect-"));
+  const paths = resolveAppPaths({ environment: { ALRI_HOME: rootDirectory } });
+  const executor = new FakeSourceExecutor(firstCommit);
+  const installer = new LlamaCppSourceInstaller({
+    paths,
+    commandExecutor: executor,
+    platform: "linux",
+    architecture: "x64",
+    createId: () => "dialect-operation",
+  });
+
+  await assert.rejects(
+    installer.install({ tag: "b3142", backend: "cpu" }),
+    /b3143 or newer/u,
+  );
+  assert.equal(executor.records.length, 0);
+
+  const invalidDialectExecutor = new FakeSourceExecutor(firstCommit, {
+    invalidDialect: true,
+  });
+  const invalidDialectInstaller = new LlamaCppSourceInstaller({
+    paths,
+    commandExecutor: invalidDialectExecutor,
+    platform: "linux",
+    architecture: "x64",
+    createId: () => "invalid-dialect-operation",
+  });
+  await assert.rejects(
+    invalidDialectInstaller.install({ tag: "b3143", backend: "cpu" }),
+    /Unsupported llama\.cpp source CMake dialect/u,
+  );
+  assert.deepEqual(
+    invalidDialectExecutor.records.map(({ command }) => command.arguments[0]),
     ["clone", "rev-parse", "rev-parse"],
   );
 });
@@ -338,6 +377,7 @@ test("restores an existing installation when activation selection fails", async 
 
 interface FakeSourceExecutorOptions {
   readonly failBuild?: boolean;
+  readonly invalidDialect?: boolean;
   readonly missingExactTag?: boolean;
   readonly tagCommitSha?: string;
   readonly beforeConfigure?: () => void;
@@ -366,8 +406,12 @@ class FakeSourceExecutor {
     if (firstArgument === "clone") {
       const destination = command.arguments.at(-1);
       assert.ok(destination);
-      await mkdir(destination, { recursive: true });
-      await writeFile(join(destination, "CMakeLists.txt"), "project(llama)\n");
+      if (this.behavior.invalidDialect === true) {
+        await mkdir(destination, { recursive: true });
+        await writeFile(join(destination, "CMakeLists.txt"), "project(llama)\n");
+      } else {
+        await writeModernToolsDialect(destination);
+      }
       return success("clone complete\n");
     }
     if (firstArgument === "rev-parse") {
@@ -418,6 +462,53 @@ class FakeSourceExecutor {
     }
     throw new Error(`Unexpected command: ${command.arguments.join(" ")}`);
   }
+}
+
+async function writeModernToolsDialect(sourceDirectory: string): Promise<void> {
+  await writeFixtureFile(
+    join(sourceDirectory, "CMakeLists.txt"),
+    [
+      "LLAMA_BUILD_COMMON",
+      "LLAMA_BUILD_EXAMPLES",
+      "LLAMA_BUILD_SERVER",
+      "LLAMA_BUILD_TESTS",
+      "LLAMA_BUILD_TOOLS",
+    ]
+      .map((name) => `option(${name} \"fixture\" OFF)`)
+      .join("\n"),
+  );
+  await writeFixtureFile(
+    join(sourceDirectory, "ggml", "CMakeLists.txt"),
+    [
+      "GGML_NATIVE",
+      "GGML_CUDA",
+      "GGML_HIP",
+      "GGML_METAL",
+      "GGML_OPENCL",
+      "GGML_OPENVINO",
+      "GGML_SYCL",
+      "GGML_SYCL_F16",
+      "GGML_VULKAN",
+    ]
+      .map((name) => `option(${name} \"fixture\" OFF)`)
+      .join("\n"),
+  );
+  for (const target of [
+    { directory: "main", name: "llama-cli" },
+    { directory: "server", name: "llama-server" },
+    { directory: "llama-bench", name: "llama-bench" },
+    { directory: "quantize", name: "llama-quantize" },
+  ]) {
+    await writeFixtureFile(
+      join(sourceDirectory, "tools", target.directory, "CMakeLists.txt"),
+      `set(TARGET ${target.name})`,
+    );
+  }
+}
+
+async function writeFixtureFile(filePath: string, contents: string): Promise<void> {
+  await mkdir(dirname(filePath), { recursive: true });
+  await writeFile(filePath, `${contents}\n`, "utf8");
 }
 
 function argumentAfter(arguments_: readonly string[], name: string): string {

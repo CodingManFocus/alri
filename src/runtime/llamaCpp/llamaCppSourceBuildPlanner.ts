@@ -4,6 +4,11 @@ import { isAbsolute, join } from "node:path";
 import { AlriError } from "../../domain/errors.js";
 import type { CommandSpec } from "../../domain/process.js";
 import type { RuntimeBackend } from "../../domain/runtime.js";
+import {
+  currentLlamaCppSourceBuildDialect,
+  type LlamaCppSourceBackendDefinitions,
+  type LlamaCppSourceBuildDialect,
+} from "./llamaCppSourceDialect.js";
 
 export interface LlamaCppSourceBuildRequest {
   readonly tag: string;
@@ -34,12 +39,20 @@ export interface LlamaCppSourceBuildPlan {
   readonly binarySearchDirectories: readonly string[];
 }
 
+export interface LlamaCppSourceCheckoutPlan {
+  readonly resolvedBackend: Exclude<RuntimeBackend, "auto">;
+  readonly cloneCommand: LlamaCppSourceCommandSpec;
+  readonly revisionCommand: LlamaCppSourceCommandSpec;
+  readonly tagRevisionCommand: LlamaCppSourceCommandSpec;
+}
+
 export const llamaCppRepositoryUrl =
   "https://github.com/ggml-org/llama.cpp.git";
 const protectedDefinitions = new Set([
   "CMAKE_BUILD_TYPE",
   "GGML_CUDA",
   "GGML_HIP",
+  "GGML_HIPBLAS",
   "GGML_METAL",
   "GGML_NATIVE",
   "GGML_OPENCL",
@@ -47,55 +60,37 @@ const protectedDefinitions = new Set([
   "GGML_SYCL",
   "GGML_SYCL_F16",
   "GGML_VULKAN",
+  "LLAMA_BUILD_COMMON",
   "LLAMA_BUILD_EXAMPLES",
   "LLAMA_BUILD_SERVER",
   "LLAMA_BUILD_TESTS",
   "LLAMA_BUILD_TOOLS",
+  "LLAMA_CLBLAST",
+  "LLAMA_CUBLAS",
+  "LLAMA_CUDA",
+  "LLAMA_HIPBLAS",
+  "LLAMA_METAL",
+  "LLAMA_NATIVE",
+  "LLAMA_SYCL",
+  "LLAMA_SYCL_F16",
+  "LLAMA_VULKAN",
 ]);
 
 export function createLlamaCppSourceBuildPlan(
   request: LlamaCppSourceBuildRequest,
+  dialect: LlamaCppSourceBuildDialect = currentLlamaCppSourceBuildDialect,
 ): LlamaCppSourceBuildPlan {
-  validateRequest(request);
-  const resolvedBackend = resolveBackend(request);
-  const gitExecutable = request.gitExecutable?.trim() || "git";
+  const checkoutPlan = createLlamaCppSourceCheckoutPlan(request);
   const cmakeExecutable = request.cmakeExecutable?.trim() || "cmake";
   const jobs = request.jobs ?? Math.max(1, availableParallelism());
-  const definitions = createDefinitions(request, resolvedBackend);
+  const definitions = createDefinitions(
+    request,
+    checkoutPlan.resolvedBackend,
+    dialect,
+  );
 
   return {
-    resolvedBackend,
-    cloneCommand: {
-      executablePath: gitExecutable,
-      arguments: [
-        "clone",
-        "--filter=blob:none",
-        "--depth",
-        "1",
-        "--branch",
-        request.tag,
-        "--single-branch",
-        llamaCppRepositoryUrl,
-        request.sourceDirectory,
-      ],
-      shell: false,
-    },
-    revisionCommand: {
-      executablePath: gitExecutable,
-      arguments: ["rev-parse", "HEAD"],
-      workingDirectory: request.sourceDirectory,
-      shell: false,
-    },
-    tagRevisionCommand: {
-      executablePath: gitExecutable,
-      arguments: [
-        "rev-parse",
-        "--verify",
-        `refs/tags/${request.tag}^{commit}`,
-      ],
-      workingDirectory: request.sourceDirectory,
-      shell: false,
-    },
+    ...checkoutPlan,
     configureCommand: {
       executablePath: cmakeExecutable,
       arguments: [
@@ -133,50 +128,127 @@ export function createLlamaCppSourceBuildPlan(
   };
 }
 
+export function createLlamaCppSourceCheckoutPlan(
+  request: LlamaCppSourceBuildRequest,
+): LlamaCppSourceCheckoutPlan {
+  validateRequest(request);
+  const resolvedBackend = resolveBackend(request);
+  const gitExecutable = request.gitExecutable?.trim() || "git";
+
+  return {
+    resolvedBackend,
+    cloneCommand: {
+      executablePath: gitExecutable,
+      arguments: [
+        "clone",
+        "--filter=blob:none",
+        "--depth",
+        "1",
+        "--branch",
+        request.tag,
+        "--single-branch",
+        llamaCppRepositoryUrl,
+        request.sourceDirectory,
+      ],
+      shell: false,
+    },
+    revisionCommand: {
+      executablePath: gitExecutable,
+      arguments: ["rev-parse", "HEAD"],
+      workingDirectory: request.sourceDirectory,
+      shell: false,
+    },
+    tagRevisionCommand: {
+      executablePath: gitExecutable,
+      arguments: [
+        "rev-parse",
+        "--verify",
+        `refs/tags/${request.tag}^{commit}`,
+      ],
+      workingDirectory: request.sourceDirectory,
+      shell: false,
+    },
+  };
+}
+
 function createDefinitions(
   request: LlamaCppSourceBuildRequest,
   backend: Exclude<RuntimeBackend, "auto">,
+  dialect: LlamaCppSourceBuildDialect,
 ): Readonly<Record<string, string | number | boolean>> {
   const definitions: Record<string, string | number | boolean> = {
     CMAKE_BUILD_TYPE: "Release",
-    GGML_NATIVE: request.nativeOptimization ?? false,
-    LLAMA_BUILD_EXAMPLES: false,
-    LLAMA_BUILD_SERVER: true,
-    LLAMA_BUILD_TESTS: false,
-    LLAMA_BUILD_TOOLS: true,
+    [dialect.backendDefinitions.native]: request.nativeOptimization ?? false,
+    [dialect.buildExamplesDefinition]: dialect.layout === "examples",
+    [dialect.buildServerDefinition]: true,
+    [dialect.buildTestsDefinition]: false,
   };
+  if (dialect.buildCommonDefinition !== undefined) {
+    definitions[dialect.buildCommonDefinition] = true;
+  }
+  if (dialect.layout === "tools") {
+    if (dialect.buildToolsDefinition === undefined) {
+      throw unsupportedDialect(request.tag, "tools build definition");
+    }
+    definitions[dialect.buildToolsDefinition] = true;
+  }
 
   switch (backend) {
     case "cpu":
       if (request.platform === "darwin") {
-        definitions.GGML_METAL = false;
+        definitions[
+          requireBackendDefinition(request.tag, dialect, "metal", backend)
+        ] = false;
       }
       break;
     case "metal":
-      definitions.GGML_METAL = true;
+      definitions[
+        requireBackendDefinition(request.tag, dialect, "metal", backend)
+      ] = true;
       break;
     case "cuda":
-      definitions.GGML_CUDA = true;
+      definitions[
+        requireBackendDefinition(request.tag, dialect, "cuda", backend)
+      ] = true;
       break;
     case "vulkan":
-      definitions.GGML_VULKAN = true;
+      definitions[
+        requireBackendDefinition(request.tag, dialect, "vulkan", backend)
+      ] = true;
       if (request.platform === "darwin") {
-        definitions.GGML_METAL = false;
+        definitions[
+          requireBackendDefinition(request.tag, dialect, "metal", backend)
+        ] = false;
       }
       break;
     case "rocm":
     case "hip":
-      definitions.GGML_HIP = true;
+      definitions[
+        requireBackendDefinition(request.tag, dialect, "hip", backend)
+      ] = true;
       break;
     case "openvino":
-      definitions.GGML_OPENVINO = true;
+      definitions[
+        requireBackendDefinition(request.tag, dialect, "openvino", backend)
+      ] = true;
       break;
     case "sycl":
-      definitions.GGML_SYCL = true;
-      definitions.GGML_SYCL_F16 = request.syclPrecision === "fp16";
+      definitions[
+        requireBackendDefinition(request.tag, dialect, "sycl", backend)
+      ] = true;
+      if (
+        dialect.backendDefinitions.syclF16 !== undefined ||
+        request.syclPrecision === "fp16"
+      ) {
+        definitions[
+          requireBackendDefinition(request.tag, dialect, "syclF16", backend)
+        ] = request.syclPrecision === "fp16";
+      }
       break;
     case "opencl":
-      definitions.GGML_OPENCL = true;
+      definitions[
+        requireBackendDefinition(request.tag, dialect, "opencl", backend)
+      ] = true;
       break;
   }
 
@@ -184,6 +256,29 @@ function createDefinitions(
     definitions[name] = value;
   }
   return definitions;
+}
+
+function requireBackendDefinition(
+  tag: string,
+  dialect: LlamaCppSourceBuildDialect,
+  capability: Exclude<keyof LlamaCppSourceBackendDefinitions, "native">,
+  backend: Exclude<RuntimeBackend, "auto">,
+): string {
+  const definition = dialect.backendDefinitions[capability];
+  if (definition === undefined) {
+    throw unsupportedDialect(tag, `${backend} backend option`);
+  }
+  return definition;
+}
+
+function unsupportedDialect(tag: string, capability: string): AlriError {
+  return new AlriError(
+    `llama.cpp ${tag} does not declare a supported ${capability}.`,
+    {
+      code: "unsupportedRuntime",
+      hint: "Choose a newer official b-tag or another source backend.",
+    },
+  );
 }
 
 function resolveBackend(
@@ -247,8 +342,13 @@ function supportsTarget(
 }
 
 function validateRequest(request: LlamaCppSourceBuildRequest): void {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(request.tag)) {
-    throw invalidBuildRequest("tag must be a safe exact git tag");
+  const tagMatch = /^b([1-9]\d{0,126})$/u.exec(request.tag);
+  if (tagMatch === null) {
+    throw invalidBuildRequest("tag must be a canonical exact b-tag");
+  }
+  const buildNumber = tagMatch[1];
+  if (buildNumber === undefined || BigInt(buildNumber) < 3143n) {
+    throw invalidBuildRequest("tag must be b3143 or newer");
   }
   if (
     !isAbsolute(request.sourceDirectory) ||

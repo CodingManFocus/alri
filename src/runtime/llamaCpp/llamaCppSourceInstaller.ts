@@ -37,10 +37,17 @@ import {
 } from "./llamaCppInstallationVerifier.js";
 import {
   createLlamaCppSourceBuildPlan,
+  createLlamaCppSourceCheckoutPlan,
   llamaCppRepositoryUrl,
   type LlamaCppSourceBuildPlan,
   type LlamaCppSourceBuildRequest,
+  type LlamaCppSourceCheckoutPlan,
 } from "./llamaCppSourceBuildPlanner.js";
+import {
+  detectLlamaCppSourceBuildDialect,
+  type LlamaCppSourceBuildDialect,
+  type LlamaCppSourceBuildDialectName,
+} from "./llamaCppSourceDialect.js";
 
 export interface LlamaCppSourceInstallRequest {
   readonly tag: string;
@@ -84,7 +91,15 @@ export interface LlamaCppSourceInstallerDependencies {
   readonly installationVerifier?: SourceInstallationVerifier;
   readonly createBuildPlan?: (
     request: LlamaCppSourceBuildRequest,
+    dialect: LlamaCppSourceBuildDialect,
   ) => LlamaCppSourceBuildPlan;
+  readonly createCheckoutPlan?: (
+    request: LlamaCppSourceBuildRequest,
+  ) => LlamaCppSourceCheckoutPlan;
+  readonly detectBuildDialect?: (
+    sourceDirectory: string,
+    signal?: AbortSignal,
+  ) => Promise<LlamaCppSourceBuildDialect>;
   readonly platform?: NodeJS.Platform;
   readonly architecture?: NodeJS.Architecture;
   readonly now?: () => Date;
@@ -97,6 +112,7 @@ interface SourceProvenance {
   readonly requestedTag: string;
   readonly commitSha: string;
   readonly buildVariant: string;
+  readonly buildDialect: LlamaCppSourceBuildDialectName;
   readonly backend: Exclude<RuntimeBackend, "auto">;
   readonly platform: NodeJS.Platform;
   readonly architecture: NodeJS.Architecture;
@@ -111,7 +127,15 @@ export class LlamaCppSourceInstaller {
   private readonly installationVerifier: SourceInstallationVerifier;
   private readonly createBuildPlan: (
     request: LlamaCppSourceBuildRequest,
+    dialect: LlamaCppSourceBuildDialect,
   ) => LlamaCppSourceBuildPlan;
+  private readonly createCheckoutPlan: (
+    request: LlamaCppSourceBuildRequest,
+  ) => LlamaCppSourceCheckoutPlan;
+  private readonly detectBuildDialect: (
+    sourceDirectory: string,
+    signal?: AbortSignal,
+  ) => Promise<LlamaCppSourceBuildDialect>;
   private readonly platform: NodeJS.Platform;
   private readonly architecture: NodeJS.Architecture;
   private readonly now: () => Date;
@@ -133,6 +157,10 @@ export class LlamaCppSourceInstaller {
       );
     this.createBuildPlan =
       dependencies.createBuildPlan ?? createLlamaCppSourceBuildPlan;
+    this.createCheckoutPlan =
+      dependencies.createCheckoutPlan ?? createLlamaCppSourceCheckoutPlan;
+    this.detectBuildDialect =
+      dependencies.detectBuildDialect ?? detectLlamaCppSourceBuildDialect;
     this.now = dependencies.now ?? (() => new Date());
     this.createId = dependencies.createId ?? randomUUID;
   }
@@ -153,7 +181,7 @@ export class LlamaCppSourceInstaller {
     );
     const sourceDirectory = join(workspaceDirectory, "source");
     const buildDirectory = join(workspaceDirectory, "build");
-    const buildPlan = this.createBuildPlan({
+    const buildRequest: LlamaCppSourceBuildRequest = {
       tag: request.tag,
       sourceDirectory,
       buildDirectory,
@@ -176,15 +204,16 @@ export class LlamaCppSourceInstaller {
       ...(request.cmakeExecutable === undefined
         ? {}
         : { cmakeExecutable: request.cmakeExecutable }),
-    });
-    const variant = createSourceVariant(request, buildPlan.resolvedBackend, {
+    };
+    const checkoutPlan = this.createCheckoutPlan(buildRequest);
+    const variant = createSourceVariant(request, checkoutPlan.resolvedBackend, {
       platform: this.platform,
       architecture: this.architecture,
     });
     const target: RuntimeInstallTarget = {
       runtime: "llama.cpp",
       version: request.tag,
-      backend: buildPlan.resolvedBackend,
+      backend: checkoutPlan.resolvedBackend,
       variant,
       platform: this.platform,
       architecture: this.architecture,
@@ -238,7 +267,7 @@ export class LlamaCppSourceInstaller {
         });
         await this.runChecked(
           "llama.cpp clone",
-          buildPlan.cloneCommand,
+          checkoutPlan.cloneCommand,
           request.signal,
           cloneTimeoutMilliseconds,
         );
@@ -249,14 +278,14 @@ export class LlamaCppSourceInstaller {
         });
         const revision = await this.runChecked(
           "llama.cpp revision lookup",
-          buildPlan.revisionCommand,
+          checkoutPlan.revisionCommand,
           request.signal,
           30_000,
         );
         const commitSha = parseCommitSha(revision.stdout);
         const tagRevision = await this.runChecked(
           "llama.cpp exact tag verification",
-          buildPlan.tagRevisionCommand,
+          checkoutPlan.tagRevisionCommand,
           request.signal,
           30_000,
         );
@@ -267,6 +296,27 @@ export class LlamaCppSourceInstaller {
             {
               code: "runtimeInstallFailed",
               hint: "Refuse the checkout and retry after confirming the official tag.",
+            },
+          );
+        }
+
+        request.signal?.throwIfAborted();
+        onProgress({
+          stage: "resolve",
+          message: `Detecting llama.cpp ${request.tag} source build dialect.`,
+        });
+        const dialect = await this.detectBuildDialect(
+          sourceDirectory,
+          request.signal,
+        );
+        request.signal?.throwIfAborted();
+        const buildPlan = this.createBuildPlan(buildRequest, dialect);
+        if (buildPlan.resolvedBackend !== checkoutPlan.resolvedBackend) {
+          throw new AlriError(
+            "Detected llama.cpp build plan changed the resolved backend after checkout.",
+            {
+              code: "stateInvalid",
+              hint: "Inspect the source planner integration before retrying.",
             },
           );
         }
@@ -316,6 +366,7 @@ export class LlamaCppSourceInstaller {
           request.tag,
           commitSha,
           variant,
+          dialect.name,
           buildPlan.resolvedBackend,
           this.platform,
           this.architecture,
@@ -434,6 +485,7 @@ function createProvenance(
   requestedTag: string,
   commitSha: string,
   buildVariant: string,
+  buildDialect: LlamaCppSourceBuildDialectName,
   backend: Exclude<RuntimeBackend, "auto">,
   platform: NodeJS.Platform,
   architecture: NodeJS.Architecture,
@@ -444,6 +496,7 @@ function createProvenance(
     requestedTag,
     commitSha,
     buildVariant,
+    buildDialect,
     backend,
     platform,
     architecture,
