@@ -263,6 +263,74 @@ test("uses Hugging Face LFS integrity metadata without persisting HF_TOKEN", asy
   assert.equal(registryContents.includes("HF_TOKEN"), false);
 });
 
+test("resolves a compact Hugging Face quantization reference", async (context) => {
+  const directory = await createTemporaryDirectory(context);
+  const payload = createGguf(3, "compact-hugging-face-model");
+  const sha256 = digest(payload);
+  const requests: string[] = [];
+  const fetchFunction: FetchFunction = (async (input) => {
+    const url = String(input);
+    requests.push(url);
+    if (new URL(url).pathname.startsWith("/api/models/")) {
+      return Response.json({
+        siblings: [
+          { rfilename: "README.md" },
+          { rfilename: "Qwen3.5-4B-Q4_K_M.gguf" },
+          {
+            rfilename: "Qwen3.5-4B-Q8_0.gguf",
+            lfs: { sha256, size: payload.byteLength },
+          },
+        ],
+      });
+    }
+    return streamedResponse(payload);
+  }) as FetchFunction;
+  const manager = createManager(
+    join(directory, "models"),
+    directory,
+    new HttpClient({ fetch: fetchFunction }),
+  );
+
+  const resolved = await manager.resolve(
+    "unsloth/Qwen3.5-4B-GGUF@Q8_0",
+  );
+
+  assert.equal(resolved.sourceKind, "huggingFace");
+  assert.equal(resolved.source, "unsloth/Qwen3.5-4B-GGUF@Q8_0");
+  assert.equal(resolved.sha256, sha256);
+  assert.equal(requests.length, 2);
+  assert.ok(
+    requests[1]?.includes(
+      "/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q8_0.gguf",
+    ),
+  );
+});
+
+test("rejects an ambiguous compact Hugging Face quantization", async (context) => {
+  const directory = await createTemporaryDirectory(context);
+  const fetchFunction: FetchFunction = (async () =>
+    Response.json({
+      siblings: [
+        { rfilename: "first/model-Q8_0.gguf" },
+        { rfilename: "second/model-Q8_0.gguf" },
+      ],
+    })) as FetchFunction;
+  const manager = createManager(
+    join(directory, "models"),
+    directory,
+    new HttpClient({ fetch: fetchFunction }),
+  );
+
+  await assert.rejects(
+    manager.resolve("owner/model-GGUF@Q8_0"),
+    (error: unknown) => {
+      assertAlriError(error, "invalidArguments");
+      assert.match(error.message, /ambiguous/u);
+      return true;
+    },
+  );
+});
+
 test("rejects a user digest that conflicts with Hugging Face LFS metadata before download", async (context) => {
   const directory = await createTemporaryDirectory(context);
   const payload = createGguf(3, "metadata-model");

@@ -22,13 +22,33 @@ test("parses explicit Hugging Face GGUF files", () => {
   );
 
   assert.equal(reference.kind, "huggingFace");
-  if (reference.kind === "huggingFace") {
+  if (reference.kind === "huggingFace" && "filePath" in reference) {
     assert.equal(reference.repository, "ggml-org/gemma-3-GGUF");
     assert.equal(reference.filePath, "gemma-Q4_K_M.gguf");
     assert.equal(reference.revision, "b123");
     assert.equal(
       formatHuggingFaceReference(reference),
       "hf://ggml-org/gemma-3-GGUF/gemma-Q4_K_M.gguf?revision=b123",
+    );
+  } else {
+    assert.fail("expected an explicit Hugging Face file reference");
+  }
+});
+
+test("parses compact Hugging Face quantization references", () => {
+  const reference = parseModelReference("unsloth/Qwen3.5-4B-GGUF@Q8_0");
+
+  assert.deepEqual(reference, {
+    kind: "huggingFace",
+    repository: "unsloth/Qwen3.5-4B-GGUF",
+    selector: "Q8_0",
+    revision: "main",
+    original: "unsloth/Qwen3.5-4B-GGUF@Q8_0",
+  });
+  if (reference.kind === "huggingFace") {
+    assert.equal(
+      formatHuggingFaceReference(reference),
+      "unsloth/Qwen3.5-4B-GGUF@Q8_0",
     );
   }
 });

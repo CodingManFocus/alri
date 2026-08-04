@@ -110,7 +110,8 @@ export class ModelManager {
         {
           code: "invalidArguments",
           exitCode: 2,
-          hint: "Use a local GGUF path, an HTTP(S) URL, or an explicit hf:// reference.",
+          hint:
+            "Use a local GGUF path, an HTTP(S) URL, owner/repository@quantization, or an explicit hf:// reference.",
         },
       );
     }

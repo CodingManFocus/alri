@@ -16,6 +16,7 @@ type HuggingFaceReference = Extract<
 
 export interface HuggingFaceFileResolution {
   readonly downloadUrl: string;
+  readonly filePath: string;
   readonly expectedSha256?: string;
   readonly expectedSize?: number;
   readonly metadataAvailable: boolean;
@@ -50,7 +51,6 @@ export class HuggingFaceModelClient {
     reference: HuggingFaceReference,
     signal?: AbortSignal,
   ): Promise<HuggingFaceFileResolution> {
-    const downloadUrl = this.createDownloadUrl(reference);
     const headers = this.createHeaders();
     const metadataUrl = this.createMetadataUrl(reference);
     let response: unknown;
@@ -69,20 +69,48 @@ export class HuggingFaceModelClient {
         throw error;
       }
 
-      return { downloadUrl, metadataAvailable: false };
+      if ("selector" in reference) {
+        throw new AlriError(
+          `Could not resolve Hugging Face quantization ${reference.selector} because repository metadata is unavailable.`,
+          {
+            code: "downloadFailed",
+            cause: error,
+            hint: "Retry later or use an explicit hf://owner/repository/model.gguf reference.",
+          },
+        );
+      }
+      return {
+        downloadUrl: this.createDownloadUrl(reference, reference.filePath),
+        filePath: reference.filePath,
+        metadataAvailable: false,
+      };
     }
 
     const siblings = readSiblings(response);
     if (siblings === undefined) {
-      return { downloadUrl, metadataAvailable: false };
+      if ("selector" in reference) {
+        throw new AlriError(
+          `Could not resolve Hugging Face quantization ${reference.selector} because repository metadata has no file list.`,
+          {
+            code: "downloadFailed",
+            hint: "Use an explicit hf://owner/repository/model.gguf reference.",
+          },
+        );
+      }
+      return {
+        downloadUrl: this.createDownloadUrl(reference, reference.filePath),
+        filePath: reference.filePath,
+        metadataAvailable: false,
+      };
     }
 
+    const filePath = resolveFilePath(reference, siblings);
     const file = siblings.find(
-      (candidate) => readString(candidate, "rfilename") === reference.filePath,
+      (candidate) => readString(candidate, "rfilename") === filePath,
     );
     if (file === undefined) {
       throw new AlriError(
-        `Hugging Face file was not found in ${reference.repository}@${reference.revision}: ${reference.filePath}`,
+        `Hugging Face file was not found in ${reference.repository}@${reference.revision}: ${filePath}`,
         { code: "modelNotFound" },
       );
     }
@@ -91,7 +119,8 @@ export class HuggingFaceModelClient {
     const expectedSha256 = readLfsSha256(lfs);
     const expectedSize = readNonNegativeInteger(lfs, "size");
     return {
-      downloadUrl,
+      downloadUrl: this.createDownloadUrl(reference, filePath),
+      filePath,
       ...(expectedSha256 === undefined ? {} : { expectedSha256 }),
       ...(expectedSize === undefined ? {} : { expectedSize }),
       metadataAvailable: true,
@@ -152,12 +181,15 @@ export class HuggingFaceModelClient {
     return url.href;
   }
 
-  private createDownloadUrl(reference: HuggingFaceReference): string {
+  private createDownloadUrl(
+    reference: HuggingFaceReference,
+    resolvedFilePath: string,
+  ): string {
     const repository = reference.repository
       .split("/")
       .map((segment) => encodeURIComponent(segment))
       .join("/");
-    const filePath = reference.filePath
+    const filePath = resolvedFilePath
       .split("/")
       .map((segment) => encodeURIComponent(segment))
       .join("/");
@@ -182,6 +214,64 @@ export class HuggingFaceModelClient {
     headers.set("authorization", `Bearer ${token}`);
     return headers;
   }
+}
+
+function resolveFilePath(
+  reference: HuggingFaceReference,
+  siblings: readonly Record<string, unknown>[],
+): string {
+  if ("filePath" in reference) {
+    return reference.filePath;
+  }
+
+  const matches = [
+    ...new Set(
+      siblings
+        .map((candidate) => readString(candidate, "rfilename"))
+        .filter((candidate): candidate is string =>
+          candidate !== undefined &&
+          matchesQuantization(candidate, reference.selector)
+        ),
+    ),
+  ];
+  if (matches.length === 0) {
+    throw new AlriError(
+      `Hugging Face quantization ${reference.selector} was not found in ${reference.repository}@${reference.revision}.`,
+      {
+        code: "modelNotFound",
+        hint: "Check the repository file list or use an explicit hf:// reference.",
+      },
+    );
+  }
+  if (matches.length > 1) {
+    throw new AlriError(
+      `Hugging Face quantization ${reference.selector} is ambiguous in ${reference.repository}@${reference.revision}: ${matches.join(", ")}`,
+      {
+        code: "invalidArguments",
+        exitCode: 2,
+        hint: "Use an explicit hf:// reference to select one GGUF file.",
+      },
+    );
+  }
+  return matches[0] as string;
+}
+
+function matchesQuantization(filePath: string, selector: string): boolean {
+  if (!filePath.toLowerCase().endsWith(".gguf")) {
+    return false;
+  }
+  const fileName = filePath.split("/").at(-1);
+  if (fileName === undefined) {
+    return false;
+  }
+  const stem = fileName.slice(0, -".gguf".length).toLowerCase();
+  const normalizedSelector = selector.toLowerCase();
+  return (
+    stem === normalizedSelector ||
+    stem.endsWith(`-${normalizedSelector}`) ||
+    stem.endsWith(`_${normalizedSelector}`) ||
+    stem.endsWith(`.${normalizedSelector}`)
+  );
 }
 
 function parseEndpoint(value: string): URL {

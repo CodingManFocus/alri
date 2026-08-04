@@ -62,6 +62,7 @@ Usage:
 References:
   Local GGUF             ./model.gguf, /absolute/model.gguf, ~/model.gguf
   HTTP(S)                https://example.com/model.gguf
+  Hugging Face shortcut  owner/repository@quantization (for example @Q4_K_M)
   Hugging Face           hf://owner/repository/path/model.gguf?revision=main
   Registered name        A name previously added with "models add"
 
@@ -79,7 +80,7 @@ Usage:
   alri serve <gguf> [llama.cpp options] [-- <llama-server arguments>]
 
 Models:
-  llama.cpp                      Registered name, local/HTTP GGUF, or hf:// file
+  llama.cpp                      Registered name, local/HTTP GGUF, HF shortcut, or hf:// file
   SGLang/vLLM                    Hugging Face model ID or local model directory
 
 Safe defaults:

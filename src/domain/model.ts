@@ -24,6 +24,13 @@ export type ModelReference =
       readonly original: string;
     }
   | {
+      readonly kind: "huggingFace";
+      readonly repository: string;
+      readonly selector: string;
+      readonly revision: string;
+      readonly original: string;
+    }
+  | {
       readonly kind: "registered";
       readonly name: string;
       readonly original: string;
@@ -78,6 +85,12 @@ export function parseModelReference(
     return parseHuggingFaceReference(normalized);
   }
 
+  const compactHuggingFaceReference =
+    parseCompactHuggingFaceReference(normalized);
+  if (compactHuggingFaceReference !== undefined) {
+    return compactHuggingFaceReference;
+  }
+
   if (/^https?:\/\//iu.test(normalized)) {
     let url: URL;
     try {
@@ -127,11 +140,45 @@ export function formatHuggingFaceReference(
     .split("/")
     .map((segment) => encodeURIComponent(segment))
     .join("/");
+  if ("selector" in reference) {
+    return `${repository}@${reference.selector}`;
+  }
   const filePath = reference.filePath
     .split("/")
     .map((segment) => encodeURIComponent(segment))
     .join("/");
   return `hf://${repository}/${filePath}?revision=${encodeURIComponent(reference.revision)}`;
+}
+
+function parseCompactHuggingFaceReference(
+  value: string,
+): Extract<ModelReference, { readonly kind: "huggingFace" }> | undefined {
+  const match = /^([^/@]+)\/([^/@]+)@([^/@]+)$/u.exec(value);
+  if (match === null) {
+    return undefined;
+  }
+
+  const [, owner, repositoryName, selector] = match;
+  if (
+    owner === undefined ||
+    repositoryName === undefined ||
+    selector === undefined ||
+    !isRepositorySegment(owner) ||
+    !isRepositorySegment(repositoryName) ||
+    !isHuggingFaceSelector(selector)
+  ) {
+    throw invalidModelReference(
+      "Invalid compact Hugging Face reference. Use owner/repository@quantization, for example owner/model-GGUF@Q4_K_M.",
+    );
+  }
+
+  return {
+    kind: "huggingFace",
+    repository: `${owner}/${repositoryName}`,
+    selector,
+    revision: "main",
+    original: value,
+  };
 }
 
 export function assertModelName(value: string): void {
@@ -388,6 +435,10 @@ function isRepositorySegment(value: string): boolean {
     value !== "." &&
     value !== ".."
   );
+}
+
+function isHuggingFaceSelector(value: string): boolean {
+  return /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u.test(value);
 }
 
 function isSafeFileSegment(value: string): boolean {
