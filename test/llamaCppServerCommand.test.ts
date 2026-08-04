@@ -48,6 +48,33 @@ test("falls back to llama-server when the unified executable is unavailable", ()
   assert.ok(!command.arguments.includes("serve"));
 });
 
+test("keeps an explicit macOS CPU installation off Metal by default", () => {
+  const command = createLlamaCppServerCommand({
+    manifest: createManifest(
+      { server: "files/llama-server" },
+      { platform: "darwin", architecture: "arm64", backend: "cpu" },
+    ),
+    installationDirectory,
+    modelPath,
+  });
+
+  assert.deepEqual(command.arguments.slice(-2), ["--n-gpu-layers", "0"]);
+});
+
+test("honors an explicit GPU layer setting for a macOS CPU installation", () => {
+  const command = createLlamaCppServerCommand({
+    manifest: createManifest(
+      { server: "files/llama-server" },
+      { platform: "darwin", architecture: "arm64", backend: "cpu" },
+    ),
+    installationDirectory,
+    modelPath,
+    gpuLayers: 4,
+  });
+
+  assert.deepEqual(command.arguments.slice(-2), ["--n-gpu-layers", "4"]);
+});
+
 test("translates typed stable options and preserves passthrough order", () => {
   const passthroughArguments = [
     "--override-kv",
@@ -167,15 +194,23 @@ test("rejects relative models and managed passthrough overrides", () => {
 
 function createManifest(
   executables: Readonly<Record<string, string>>,
+  target: Pick<
+    RuntimeInstallManifest,
+    "platform" | "architecture" | "backend"
+  > = {
+    platform: "linux",
+    architecture: "x64",
+    backend: "cpu",
+  },
 ): RuntimeInstallManifest {
   return {
     schemaVersion: 1,
     installId: "llama.cpp@b10000/test",
     runtime: "llama.cpp",
     version: "b10000",
-    backend: "cpu",
-    platform: process.platform,
-    architecture: process.arch,
+    backend: target.backend,
+    platform: target.platform,
+    architecture: target.architecture,
     executables,
     capabilities: Object.keys(executables),
     assets: [],

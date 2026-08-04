@@ -152,7 +152,10 @@ function createStableOptionArguments(
 ): readonly string[] {
   const arguments_: string[] = [];
   appendInteger(arguments_, "--ctx-size", "ctxSize", request.ctxSize, 0);
-  appendGpuLayers(arguments_, request.gpuLayers);
+  appendGpuLayers(
+    arguments_,
+    request.gpuLayers ?? defaultGpuLayers(request.manifest),
+  );
   appendInteger(arguments_, "--threads", "threads", request.threads, 1);
   appendInteger(
     arguments_,
@@ -227,6 +230,14 @@ function createStableOptionArguments(
   }
 
   return arguments_;
+}
+
+function defaultGpuLayers(
+  manifest: RuntimeInstallManifest,
+): LlamaCppGpuLayers | undefined {
+  return manifest.platform === "darwin" && manifest.backend === "cpu"
+    ? 0
+    : undefined;
 }
 
 function selectServerExecutable(
