@@ -49,6 +49,7 @@ test("spawns without a shell, inherits foreground stdio, and returns child exit"
   assert.ok(spawnedOptions);
   assert.equal(spawnedOptions.shell, false);
   assert.equal(spawnedOptions.stdio, "inherit");
+  assert.equal(spawnedOptions.detached, true);
   assert.equal(spawnedOptions.cwd, "/runtime");
   assert.equal(spawnedOptions.env.EXISTING, "yes");
   assert.equal(spawnedOptions.env.EXTRA, "value");
@@ -56,7 +57,7 @@ test("spawns without a shell, inherits foreground stdio, and returns child exit"
   parentSignals.emit("SIGINT");
   parentSignals.emit("SIGINT");
   parentSignals.emit("SIGTERM");
-  assert.deepEqual(deliveredSignals, ["SIGINT"]);
+  assert.deepEqual(deliveredSignals, ["SIGINT", "SIGKILL"]);
 
   childEvents.emit("exit", 7, null);
   assert.deepEqual(await handle.exit, { exitCode: 7, signal: null });

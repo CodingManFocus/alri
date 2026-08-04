@@ -125,6 +125,7 @@ test("resolves a model and translates typed serve options", async () => {
 
   assert.ok(serverRequest);
   assert.equal(serverRequest.modelPath, "/models/tiny.gguf");
+  assert.equal(serverRequest.alias, "tiny");
   assert.equal(serverRequest.port, 9090);
   assert.equal(serverRequest.ctxSize, 4096);
   assert.equal(serverRequest.gpuLayers, "all");

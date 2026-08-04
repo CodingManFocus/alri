@@ -27,6 +27,7 @@ export interface ForegroundChildProcess {
 
 export interface ForegroundSpawnOptions {
   readonly cwd?: string;
+  readonly detached: true;
   readonly env: NodeJS.ProcessEnv;
   readonly shell: false;
   readonly stdio: "inherit";
@@ -73,6 +74,7 @@ export class ForegroundProcess {
           ...(command.workingDirectory === undefined
             ? {}
             : { cwd: command.workingDirectory }),
+          detached: true,
           env:
             command.environment === undefined
               ? this.environment
@@ -87,7 +89,8 @@ export class ForegroundProcess {
     }
 
     let completed = false;
-    let signalForwarded = false;
+    let terminationRequested = false;
+    let forceKillRequested = false;
     let resolveExit: (result: ForegroundProcessExit) => void = () => undefined;
     let rejectExit: (error: unknown) => void = () => undefined;
     const exit = new Promise<ForegroundProcessExit>((resolvePromise, rejectPromise) => {
@@ -103,10 +106,17 @@ export class ForegroundProcess {
       signalListeners.clear();
     };
     const terminate = (signal: NodeJS.Signals = "SIGTERM"): boolean => {
-      if (completed || signalForwarded) {
+      if (completed) {
         return false;
       }
-      signalForwarded = true;
+      if (terminationRequested) {
+        if (signal !== "SIGKILL" || forceKillRequested) {
+          return false;
+        }
+        forceKillRequested = true;
+      } else {
+        terminationRequested = true;
+      }
       try {
         return child.kill(signal);
       } catch {
@@ -133,7 +143,11 @@ export class ForegroundProcess {
 
     for (const signal of forwardedSignals) {
       const listener = (): void => {
-        terminate(signal);
+        if (!terminationRequested) {
+          terminate(signal);
+          return;
+        }
+        terminate("SIGKILL");
       };
       signalListeners.set(signal, listener);
       this.signalSource.on(signal, listener);

@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { basename, extname, resolve } from "node:path";
 
 import type { CliArguments } from "../cli/argumentParser.js";
 import { serveHelp } from "../cli/help.js";
@@ -101,7 +101,8 @@ export class ServeCliCommand {
     });
 
     const host = arguments_.getString("host");
-    const alias = arguments_.getString("alias");
+    const alias =
+      arguments_.getString("alias") ?? resolveDefaultAlias(model);
     const apiKeyFile = arguments_.getString("apiKeyFile");
     const device = arguments_.getStrings("device");
     const exit = await this.foregroundServer.run({
@@ -286,6 +287,27 @@ function optionalTensorSplit(
     );
   }
   return { tensorSplit: values };
+}
+
+function resolveDefaultAlias(model: {
+  readonly name?: string;
+  readonly source: string;
+}): string | undefined {
+  if (model.name !== undefined) {
+    return model.name;
+  }
+
+  let sourcePath = model.source;
+  try {
+    sourcePath = decodeURIComponent(new URL(model.source).pathname);
+  } catch {
+    // Local paths are already suitable for basename extraction.
+  }
+  const fileName = basename(sourcePath);
+  if (fileName.length === 0) {
+    return undefined;
+  }
+  return basename(fileName, extname(fileName));
 }
 
 function formatServerUrl(host: string, port: number): string {
