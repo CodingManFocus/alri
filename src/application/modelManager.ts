@@ -292,7 +292,11 @@ export class ModelManager {
     await this.blobStore.ensureDirectories();
     const temporaryPath = this.blobStore.getTemporaryPath(this.createId());
     try {
-      await this.blobStore.copyToTemporary(reference.path, temporaryPath);
+      await this.blobStore.copyToTemporary(
+        reference.path,
+        temporaryPath,
+        options.signal,
+      );
       throwIfAborted(options.signal);
       const copiedInfo = await this.ggufInspector.inspect(temporaryPath);
       const sha256 = await calculateFileSha256(temporaryPath, options.signal);

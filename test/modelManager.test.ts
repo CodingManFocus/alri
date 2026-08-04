@@ -5,6 +5,7 @@ import {
   readFile,
   rm,
   stat,
+  truncate,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -73,6 +74,42 @@ test("copies a local model into a content-addressed blob only when requested", a
   assert.equal(record.managed, true);
   assert.equal(record.sha256, sha256);
   assert.deepEqual(await readFile(expectedPath), payload);
+});
+
+test("cancels an in-flight local model copy and removes its partial file", async (context) => {
+  const directory = await createTemporaryDirectory(context);
+  const modelsDirectory = join(directory, "managed-models");
+  const filePath = join(directory, "large-copy-source.gguf");
+  await writeFile(filePath, createGguf(3, "copy cancellation"));
+  await truncate(filePath, 512 * 1024 * 1024);
+  const manager = new ModelManager({
+    paths: { modelsDirectory },
+    workingDirectory: directory,
+    createId: () => "cancel-copy",
+  });
+  const controller = new AbortController();
+  const cancellation = new Error("stop model copy");
+  const temporaryPath = join(
+    modelsDirectory,
+    "downloads",
+    "cancel-copy.gguf",
+  );
+
+  const registration = manager.register({
+    name: "cancelled-copy",
+    reference: filePath,
+    copy: true,
+    signal: controller.signal,
+  });
+  await waitForPath(temporaryPath);
+  controller.abort(cancellation);
+
+  await assert.rejects(
+    registration,
+    (error: unknown) => error === cancellation,
+  );
+  await assert.rejects(stat(temporaryPath), { code: "ENOENT" });
+  assert.deepEqual(await manager.list(), []);
 });
 
 test("revalidates an expected digest for a registered external model", async (context) => {
@@ -403,4 +440,20 @@ function assertAlriError(
 ): asserts error is AlriError {
   assert.ok(error instanceof AlriError);
   assert.equal(error.code, code);
+}
+
+async function waitForPath(filePath: string): Promise<void> {
+  const deadline = Date.now() + 3_000;
+  while (Date.now() < deadline) {
+    try {
+      await stat(filePath);
+      return;
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+        throw error;
+      }
+    }
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 5));
+  }
+  throw new Error(`Timed out waiting for ${filePath}.`);
 }

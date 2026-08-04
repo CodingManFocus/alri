@@ -1,13 +1,13 @@
-import { constants } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import {
   chmod,
-  copyFile,
   link,
   lstat,
   mkdir,
   rm,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { pipeline } from "node:stream/promises";
 
 import { AlriError } from "../../domain/errors.js";
 import { normalizeSha256 } from "../../domain/model.js";
@@ -52,10 +52,25 @@ export class ModelBlobStore {
   public async copyToTemporary(
     sourcePath: string,
     temporaryPath: string,
+    signal?: AbortSignal,
   ): Promise<void> {
+    signal?.throwIfAborted();
     await this.ensureDirectories();
-    await copyFile(sourcePath, temporaryPath, constants.COPYFILE_EXCL);
-    await chmod(temporaryPath, 0o600);
+    signal?.throwIfAborted();
+    try {
+      await pipeline(
+        createReadStream(sourcePath, {
+          ...(signal === undefined ? {} : { signal }),
+        }),
+        createWriteStream(temporaryPath, { flags: "wx", mode: 0o600 }),
+        signal === undefined ? {} : { signal },
+      );
+      signal?.throwIfAborted();
+      await chmod(temporaryPath, 0o600);
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw error;
+    }
   }
 
   public async hasBlob(sha256: string): Promise<boolean> {
