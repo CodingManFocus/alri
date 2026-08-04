@@ -202,6 +202,46 @@ test("lists and runs discovered llama.cpp tools with passthrough isolation", asy
   ]);
 });
 
+test("preserves Ctrl-C as exit 130 for a raw llama.cpp tool", async () => {
+  const capture = createOutputCapture();
+  const installation = {
+    directory: "/runtime",
+    manifest: createManifest({ quantize: "files/bin/llama-quantize" }),
+  };
+  const command = new RuntimeToolCliCommand(
+    capture.output,
+    { getSelected: async () => installation },
+    {
+      start: () => ({
+        exit: Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          forwardedSignal: "SIGINT",
+        }),
+        terminate: () => true,
+      }),
+    },
+  );
+
+  await assert.rejects(
+    command.run(
+      parseArguments([
+        "run",
+        "llama.cpp",
+        "quantize",
+        "--",
+        "input.gguf",
+        "output.gguf",
+        "Q4_K_M",
+      ]),
+    ),
+    (error: unknown) =>
+      error instanceof AlriError &&
+      error.code === "cancelled" &&
+      error.exitCode === 130,
+  );
+});
+
 test("routes exact source build options without reinterpreting definitions", async () => {
   const capture = createOutputCapture();
   let sourceRequest: LlamaCppSourceInstallRequest | undefined;

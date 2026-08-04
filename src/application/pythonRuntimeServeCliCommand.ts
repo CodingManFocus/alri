@@ -9,6 +9,7 @@ import type {
   PythonRuntimeForegroundServer,
   PythonRuntimeForegroundServerRequest,
 } from "./pythonRuntimeForegroundServer.js";
+import { assertSuccessfulForegroundProcess } from "./foregroundProcessExit.js";
 
 type InstallationSelector = Pick<RuntimeInstallationStore, "getSelected">;
 type ForegroundServer = Pick<PythonRuntimeForegroundServer, "run">;
@@ -161,7 +162,10 @@ export class PythonRuntimeServeCliCommand {
       }),
     );
 
-    assertSuccessfulExit(exit, displayName(runtime));
+    assertSuccessfulForegroundProcess(exit, {
+      description: `${displayName(runtime)} server`,
+      failureCode: "serverStartFailed",
+    });
   }
 }
 
@@ -225,27 +229,6 @@ function optionalDataType(
   return value as PythonServerDataType;
 }
 
-function assertSuccessfulExit(
-  exit: { readonly exitCode: number | null; readonly signal: NodeJS.Signals | null },
-  runtime: string,
-): void {
-  if (exit.exitCode !== null && exit.exitCode !== 0) {
-    throw new AlriError(`${runtime} server exited with code ${exit.exitCode}.`, {
-      code: "serverStartFailed",
-      exitCode: normalizeExitCode(exit.exitCode),
-    });
-  }
-  if (
-    exit.signal !== null &&
-    exit.signal !== "SIGINT" &&
-    exit.signal !== "SIGTERM"
-  ) {
-    throw new AlriError(`${runtime} server was terminated by ${exit.signal}.`, {
-      code: "serverStartFailed",
-    });
-  }
-}
-
 function displayName(runtime: PythonRuntimeName): "SGLang" | "vLLM" {
   return runtime === "sglang" ? "SGLang" : "vLLM";
 }
@@ -253,10 +236,6 @@ function displayName(runtime: PythonRuntimeName): "SGLang" | "vLLM" {
 function formatServerUrl(host: string, port: number): string {
   const formattedHost = host.includes(":") ? `[${host}]` : host;
   return `http://${formattedHost}:${port}`;
-}
-
-function normalizeExitCode(value: number): number {
-  return value >= 1 && value <= 255 ? value : 1;
 }
 
 function toKebabCase(value: string): string {

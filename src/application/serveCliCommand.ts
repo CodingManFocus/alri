@@ -15,6 +15,7 @@ import type {
 } from "../runtime/llamaCpp/llamaCppServerCommand.js";
 import type { LlamaCppForegroundServer } from "./foregroundServer.js";
 import type { PythonRuntimeServeCliCommand } from "./pythonRuntimeServeCliCommand.js";
+import { assertSuccessfulForegroundProcess } from "./foregroundProcessExit.js";
 
 type ModelResolver = Pick<ModelManager, "resolve">;
 type ForegroundServer = Pick<LlamaCppForegroundServer, "run">;
@@ -191,25 +192,10 @@ export class ServeCliCommand {
       },
     });
 
-    if (exit.exitCode !== null && exit.exitCode !== 0) {
-      throw new AlriError(
-        `llama.cpp server exited with code ${exit.exitCode}.`,
-        {
-          code: "serverStartFailed",
-          exitCode: normalizeExitCode(exit.exitCode),
-        },
-      );
-    }
-    if (
-      exit.signal !== null &&
-      exit.signal !== "SIGINT" &&
-      exit.signal !== "SIGTERM"
-    ) {
-      throw new AlriError(
-        `llama.cpp server was terminated by ${exit.signal}.`,
-        { code: "serverStartFailed" },
-      );
-    }
+    assertSuccessfulForegroundProcess(exit, {
+      description: "llama.cpp server",
+      failureCode: "serverStartFailed",
+    });
   }
 }
 
@@ -342,10 +328,6 @@ function formatServerUrl(host: string, port: number): string {
 
 function toKebabCase(value: string): string {
   return value.replace(/[A-Z]/gu, (character) => `-${character.toLowerCase()}`);
-}
-
-function normalizeExitCode(value: number): number {
-  return value >= 1 && value <= 255 ? value : 1;
 }
 
 function invalidArguments(message: string): AlriError {

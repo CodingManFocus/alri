@@ -10,6 +10,7 @@ import {
 export interface ForegroundProcessExit {
   readonly exitCode: number | null;
   readonly signal: NodeJS.Signals | null;
+  readonly forwardedSignal?: (typeof forwardedSignals)[number];
 }
 
 export interface ForegroundProcessHandle {
@@ -109,6 +110,7 @@ export class ForegroundProcess {
     let completed = false;
     let terminationRequested = false;
     let forceKillRequested = false;
+    let forwardedSignal: (typeof forwardedSignals)[number] | undefined;
     let forceKillTimeout: ReturnType<typeof setTimeout> | undefined;
     let resolveExit: (result: ForegroundProcessExit) => void = () => undefined;
     let rejectExit: (error: unknown) => void = () => undefined;
@@ -191,11 +193,16 @@ export class ForegroundProcess {
         clearTimeout(forceKillTimeout);
         forceKillTimeout = undefined;
       }
-      resolveExit({ exitCode, signal });
+      resolveExit({
+        exitCode,
+        signal,
+        ...(forwardedSignal === undefined ? {} : { forwardedSignal }),
+      });
     });
 
     for (const signal of forwardedSignals) {
       const listener = (): void => {
+        forwardedSignal ??= signal;
         if (!terminationRequested) {
           terminate(signal);
           return;

@@ -4,6 +4,7 @@ import type { CliOutput } from "../cli/output.js";
 import { AlriError } from "../domain/errors.js";
 import type { ForegroundProcess } from "../infrastructure/process/foregroundProcess.js";
 import type { RuntimeInstallationStore } from "../infrastructure/runtimeInstallationStore.js";
+import { assertSuccessfulForegroundProcess } from "./foregroundProcessExit.js";
 import {
   createLlamaCppToolCommand,
   listLlamaCppTools,
@@ -78,24 +79,10 @@ export class RuntimeToolCliCommand {
       arguments: arguments_.passthrough,
     });
     const exit = await this.processStarter.start(command).exit;
-    if (exit.exitCode !== null && exit.exitCode !== 0) {
-      throw new AlriError(
-        `llama.cpp ${tool} exited with code ${exit.exitCode}.`,
-        {
-          code: "unexpected",
-          exitCode: exit.exitCode >= 1 && exit.exitCode <= 255 ? exit.exitCode : 1,
-        },
-      );
-    }
-    if (
-      exit.signal !== null &&
-      exit.signal !== "SIGINT" &&
-      exit.signal !== "SIGTERM"
-    ) {
-      throw new AlriError(`llama.cpp ${tool} was terminated by ${exit.signal}.`, {
-        code: "unexpected",
-      });
-    }
+    assertSuccessfulForegroundProcess(exit, {
+      description: `llama.cpp ${tool}`,
+      failureCode: "unexpected",
+    });
   }
 }
 

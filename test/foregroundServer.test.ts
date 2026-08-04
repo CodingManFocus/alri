@@ -64,7 +64,11 @@ test("spawns without a shell, inherits foreground stdio, and returns child exit"
   assert.deepEqual(deliveredSignals, ["SIGINT", "SIGKILL"]);
 
   childEvents.emit("exit", 7, null);
-  assert.deepEqual(await handle.exit, { exitCode: 7, signal: null });
+  assert.deepEqual(await handle.exit, {
+    exitCode: 7,
+    signal: null,
+    forwardedSignal: "SIGINT",
+  });
   assert.equal(parentSignals.listenerCount("SIGINT"), 0);
   assert.equal(parentSignals.listenerCount("SIGTERM"), 0);
 });
