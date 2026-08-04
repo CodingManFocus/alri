@@ -1,3 +1,5 @@
+import { isAbsolute, resolve } from "node:path";
+
 import { AlriError } from "../domain/errors.js";
 import {
   isRuntimeName,
@@ -15,12 +17,14 @@ import type { DoctorService } from "./doctor.js";
 import type { RuntimeInstallationStore } from "../infrastructure/runtimeInstallationStore.js";
 import { withProcessCancellation } from "../infrastructure/process/processCancellation.js";
 import type { ModelCliCommand } from "./modelCliCommand.js";
+import type { PythonRuntimeManager } from "./pythonRuntimeManager.js";
 import type { RuntimeToolCliCommand } from "./runtimeToolCliCommand.js";
 import type { ServeCliCommand } from "./serveCliCommand.js";
 
 export interface CliApplicationServices {
   readonly llamaCppInstaller?: Pick<LlamaCppInstaller, "install">;
   readonly llamaCppSourceInstaller?: Pick<LlamaCppSourceInstaller, "install">;
+  readonly pythonRuntimeManager?: Pick<PythonRuntimeManager, "install">;
   readonly installationStore?: RuntimeInstallationStore;
   readonly doctorService?: DoctorService;
   readonly modelCliCommand?: ModelCliCommand;
@@ -183,6 +187,7 @@ export class CliApplication {
       "jobs",
       "json",
       "native",
+      "python",
       "reinstall",
       "source",
       "syclPrecision",
@@ -214,10 +219,14 @@ export class CliApplication {
       );
     }
     if (runtimeValue !== "llama.cpp") {
-      throw new AlriError(`${runtimeValue} installation is not available yet.`, {
-        code: "unsupportedRuntime",
-        hint: "llama.cpp is the stable runtime in this release.",
-      });
+      await this.installPythonRuntime(arguments_, runtimeValue);
+      return;
+    }
+    if (arguments_.has("python")) {
+      throw new AlriError(
+        "--python is only valid for SGLang or vLLM installation.",
+        { code: "invalidArguments", exitCode: 2 },
+      );
     }
 
     const backendValue = arguments_.getString("backend") ?? "auto";
@@ -379,6 +388,84 @@ export class CliApplication {
     );
   }
 
+  private async installPythonRuntime(
+    arguments_: CliArguments,
+    runtime: "sglang" | "vllm",
+  ): Promise<void> {
+    const llamaCppOnlyOptions = [
+      "buildTimeout",
+      "cmakeDefinition",
+      "cmakeExecutable",
+      "cudaVersion",
+      "gitExecutable",
+      "jobs",
+      "native",
+      "source",
+      "syclPrecision",
+    ];
+    const usedLlamaCppOption = llamaCppOnlyOptions.find((name) =>
+      arguments_.has(name),
+    );
+    if (usedLlamaCppOption !== undefined) {
+      throw new AlriError(
+        `--${toKebabCase(usedLlamaCppOption)} is only valid for llama.cpp installation.`,
+        { code: "invalidArguments", exitCode: 2 },
+      );
+    }
+
+    const backend = arguments_.getString("backend") ?? "auto";
+    if (backend !== "auto" && backend !== "cuda") {
+      throw new AlriError(
+        `${runtime} beta installation supports only the CUDA backend.`,
+        {
+          code: "invalidArguments",
+          exitCode: 2,
+          hint: "Use --backend auto or --backend cuda.",
+        },
+      );
+    }
+    const pythonExecutablePath = arguments_.getString("python");
+    if (pythonExecutablePath !== undefined) {
+      requireNormalizedAbsolutePath(pythonExecutablePath, "--python");
+    }
+
+    const manager = requireService(
+      this.services.pythonRuntimeManager,
+      "The Python runtime manager",
+    );
+    const version = arguments_.getString("version");
+    const installed = await withProcessCancellation(async (signal) =>
+      manager.install({
+        runtime,
+        ...(version === undefined ? {} : { packageVersion: version }),
+        ...(pythonExecutablePath === undefined
+          ? {}
+          : { pythonExecutablePath }),
+        reinstall: arguments_.getBoolean("reinstall"),
+        signal,
+      }),
+    );
+
+    if (this.output.isJson) {
+      this.output.data({
+        installed: true,
+        reused: installed.reused,
+        runtime: installed.manifest.runtime,
+        version: installed.manifest.version,
+        backend: installed.manifest.backend,
+        variant: installed.manifest.variant,
+        directory: installed.directory,
+        manifest: installed.manifest,
+      });
+      return;
+    }
+    const displayName = runtime === "sglang" ? "SGLang" : "vLLM";
+    this.output.success(
+      `${installed.reused ? "Using" : "Installed"} ${displayName} ${installed.manifest.version} (${installed.manifest.backend}, ${installed.manifest.variant ?? "default"}).`,
+    );
+    this.output.line(installed.directory);
+  }
+
 }
 
 function parseOptionalPositiveInteger(
@@ -447,6 +534,21 @@ function parseCmakeValue(value: string): string | number | boolean {
 
 function toKebabCase(value: string): string {
   return value.replace(/[A-Z]/gu, (character) => `-${character.toLowerCase()}`);
+}
+
+function requireNormalizedAbsolutePath(value: string, option: string): void {
+  if (
+    value.length === 0 ||
+    value !== value.trim() ||
+    /[\u0000-\u001f\u007f-\u009f]/u.test(value) ||
+    !isAbsolute(value) ||
+    resolve(value) !== value
+  ) {
+    throw new AlriError(
+      `${option} must be a normalized absolute path with no surrounding whitespace or control characters.`,
+      { code: "invalidArguments", exitCode: 2 },
+    );
+  }
 }
 
 function requireService<T>(service: T | undefined, name: string): T {

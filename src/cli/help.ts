@@ -26,9 +26,10 @@ Runtime names:
 Run "alri <command> --help" for command-specific help.
 
 Install options:
-  --version <tag>        Exact llama.cpp tag, or latest (default)
+  --version <version>    llama.cpp tag/latest, or exact Python package version
   --backend <name>       auto, cpu, metal, cuda, vulkan, rocm, openvino,
                          sycl, hip, or opencl
+  --python <path>        Absolute CPython path for SGLang/vLLM
   --cuda-version <ver>   Windows CUDA runtime variant, such as 12.4
   --sycl-precision <p>   Linux SYCL precision: fp32 (default) or fp16
   --reinstall            Atomically replace an existing matching install
@@ -38,6 +39,11 @@ Install options:
   --build-timeout <ms>   Source compilation timeout
   --cmake-definition <NAME=VALUE>
                          Repeat an additional non-managed CMake definition
+
+SGLang/vLLM beta installs:
+  Linux and NVIDIA GPUs only. ALRI creates an isolated managed venv and never
+  modifies system Python, GPU drivers, or CUDA. Only auto/cuda backends and
+  exact package versions are accepted.
 `;
 
 export const modelsHelp = `ALRI model management

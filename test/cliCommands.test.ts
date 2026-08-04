@@ -14,6 +14,7 @@ import type { ModelRecord, ResolvedModel } from "../src/domain/model.js";
 import type { CommandSpec } from "../src/domain/process.js";
 import type { LlamaCppForegroundServerRequest } from "../src/application/foregroundServer.js";
 import type { LlamaCppSourceInstallRequest } from "../src/runtime/llamaCpp/llamaCppSourceInstaller.js";
+import type { ManagedPythonRuntimeInstallRequest } from "../src/application/pythonRuntimeManager.js";
 
 const digest = "a".repeat(64);
 const modelRecord: ModelRecord = {
@@ -266,6 +267,89 @@ test("requires an exact source tag and rejects source-only options otherwise", a
   );
 });
 
+test("routes an isolated vLLM installation with only Python runtime options", async () => {
+  const capture = createOutputCapture();
+  let managerRequest: ManagedPythonRuntimeInstallRequest | undefined;
+  const installation = {
+    directory: "/managed/runtimes/vllm/0.26.0/linux-x64-cuda-cu129",
+    manifest: createPythonManifest("vllm", "0.26.0", "cu129"),
+    reused: false,
+  };
+  const application = new CliApplication(capture.output, {
+    pythonRuntimeManager: {
+      install: async (request) => {
+        managerRequest = request;
+        return installation;
+      },
+    },
+  });
+
+  await application.run(
+    parseArguments([
+      "install",
+      "vllm",
+      "--version",
+      "0.26.0",
+      "--backend",
+      "cuda",
+      "--python",
+      "/usr/bin/python3",
+      "--reinstall",
+    ]),
+  );
+
+  assert.ok(managerRequest);
+  assert.equal(managerRequest.runtime, "vllm");
+  assert.equal(managerRequest.packageVersion, "0.26.0");
+  assert.equal(managerRequest.pythonExecutablePath, "/usr/bin/python3");
+  assert.equal(managerRequest.reinstall, true);
+  assert.ok(managerRequest.signal instanceof AbortSignal);
+  assert.match(capture.stdout(), /Installed vLLM 0\.26\.0 \(cuda, cu129\)/u);
+});
+
+test("rejects llama.cpp-only and unsafe Python installation options", async () => {
+  const capture = createOutputCapture();
+  let installCalls = 0;
+  const application = new CliApplication(capture.output, {
+    pythonRuntimeManager: {
+      install: async () => {
+        installCalls += 1;
+        return {
+          directory: "/managed/sglang",
+          manifest: createPythonManifest("sglang", "0.5.16", "cu130"),
+          reused: false,
+        };
+      },
+    },
+  });
+
+  await assert.rejects(
+    application.run(
+      parseArguments(["install", "sglang", "--source", "--version", "0.5.16"]),
+    ),
+    /only valid for llama\.cpp/u,
+  );
+  await assert.rejects(
+    application.run(
+      parseArguments(["install", "vllm", "--backend", "cpu"]),
+    ),
+    /supports only the CUDA backend/u,
+  );
+  await assert.rejects(
+    application.run(
+      parseArguments(["install", "vllm", "--python", "python3"]),
+    ),
+    /normalized absolute path/u,
+  );
+  await assert.rejects(
+    application.run(
+      parseArguments(["install", "llama.cpp", "--python", "/usr/bin/python3"]),
+    ),
+    /only valid for SGLang or vLLM/u,
+  );
+  assert.equal(installCalls, 0);
+});
+
 function createManifest(
   executables: Readonly<Record<string, string>>,
 ): RuntimeInstallManifest {
@@ -279,6 +363,31 @@ function createManifest(
     architecture: process.arch,
     executables,
     capabilities: Object.keys(executables),
+    assets: [],
+    installedAt: "2026-08-04T00:00:00.000Z",
+    alriVersion: "0.1.0",
+  };
+}
+
+function createPythonManifest(
+  runtime: "sglang" | "vllm",
+  version: string,
+  variant: string,
+): RuntimeInstallManifest {
+  return {
+    schemaVersion: 1,
+    installId: `${runtime}@${version}/test`,
+    runtime,
+    version,
+    backend: "cuda",
+    variant,
+    platform: "linux",
+    architecture: "x64",
+    executables: {
+      python: "venv/bin/python",
+      server: runtime === "sglang" ? "venv/bin/python" : "venv/bin/vllm",
+    },
+    capabilities: ["server", "openai-compatible-api"],
     assets: [],
     installedAt: "2026-08-04T00:00:00.000Z",
     alriVersion: "0.1.0",

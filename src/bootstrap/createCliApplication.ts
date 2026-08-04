@@ -3,6 +3,7 @@ import { DoctorService } from "../application/doctor.js";
 import { LlamaCppForegroundServer } from "../application/foregroundServer.js";
 import { ModelCliCommand } from "../application/modelCliCommand.js";
 import { ModelManager } from "../application/modelManager.js";
+import { PythonRuntimeManager } from "../application/pythonRuntimeManager.js";
 import { RuntimeToolCliCommand } from "../application/runtimeToolCliCommand.js";
 import { ServeCliCommand } from "../application/serveCliCommand.js";
 import type { CliOutput } from "../cli/output.js";
@@ -16,6 +17,9 @@ import { CommandProbe } from "../infrastructure/system/commandProbe.js";
 import { LlamaCppInstaller } from "../runtime/llamaCpp/llamaCppInstaller.js";
 import { LlamaCppSourceInstaller } from "../runtime/llamaCpp/llamaCppSourceInstaller.js";
 import { LlamaCppReleaseClient } from "../runtime/llamaCpp/llamaCppReleaseClient.js";
+import { PythonRuntimeInstaller } from "../runtime/python/pythonRuntimeInstaller.js";
+import { sglangRuntimeDefinition } from "../runtime/sglang/sglangRuntimeDefinition.js";
+import { vllmRuntimeDefinition } from "../runtime/vllm/vllmRuntimeDefinition.js";
 import { packageVersion } from "../version.js";
 
 export function createCliApplication(output: CliOutput): CliApplication {
@@ -45,6 +49,26 @@ export function createCliApplication(output: CliOutput): CliApplication {
     commandExecutor: commandRunner,
     installationStore,
   });
+  const sglangInstaller = new PythonRuntimeInstaller(
+    sglangRuntimeDefinition,
+    { commandExecutor: commandRunner },
+  );
+  const vllmInstaller = new PythonRuntimeInstaller(vllmRuntimeDefinition, {
+    commandExecutor: commandRunner,
+  });
+  const pythonRuntimeManager = new PythonRuntimeManager({
+    installationStore,
+    registrations: {
+      sglang: {
+        definition: sglangRuntimeDefinition,
+        installer: sglangInstaller,
+      },
+      vllm: {
+        definition: vllmRuntimeDefinition,
+        installer: vllmInstaller,
+      },
+    },
+  });
   const doctorService = new DoctorService(
     new CommandProbe(commandRunner),
     installationStore,
@@ -66,6 +90,7 @@ export function createCliApplication(output: CliOutput): CliApplication {
   return new CliApplication(output, {
     llamaCppInstaller,
     llamaCppSourceInstaller,
+    pythonRuntimeManager,
     installationStore,
     doctorService,
     modelCliCommand,
