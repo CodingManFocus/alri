@@ -59,3 +59,12 @@ test("treats --version as an install option after a command", () => {
 
   assert.equal(arguments_.getString("version"), "b10000");
 });
+
+test("reports unknown options in kebab-case", () => {
+  const arguments_ = parseArguments(["doctor", "--unknown-option"]);
+
+  assert.throws(
+    () => arguments_.assertOnlyOptions(["json"]),
+    /--unknown-option/u,
+  );
+});

@@ -10,9 +10,13 @@ import type { CliArguments } from "../cli/argumentParser.js";
 import { rootHelp } from "../cli/help.js";
 import type { CliOutput } from "../cli/output.js";
 import { ProgressRenderer } from "../cli/progressRenderer.js";
+import type { DoctorService } from "./doctor.js";
+import type { RuntimeInstallationStore } from "../infrastructure/runtimeInstallationStore.js";
 
 export interface CliApplicationServices {
   readonly llamaCppInstaller?: LlamaCppInstaller;
+  readonly installationStore?: RuntimeInstallationStore;
+  readonly doctorService?: DoctorService;
 }
 
 const runtimeBackends = new Set<RuntimeBackend>([
@@ -58,12 +62,19 @@ export class CliApplication {
     }
 
     if (command === "runtimes") {
-      this.listRuntimes();
+      arguments_.assertOnlyOptions(["help", "json", "version"]);
+      await this.listRuntimes();
       return;
     }
 
     if (command === "install") {
       await this.installRuntime(arguments_);
+      return;
+    }
+
+    if (command === "doctor") {
+      arguments_.assertOnlyOptions(["help", "json", "version"]);
+      await this.runDoctor();
       return;
     }
 
@@ -74,12 +85,16 @@ export class CliApplication {
     });
   }
 
-  private listRuntimes(): void {
+  private async listRuntimes(): Promise<void> {
     const runtimes = listRuntimeDescriptors();
+    const installations = (await this.services.installationStore?.list()) ?? [];
     if (!this.output.isJson) {
       for (const runtime of runtimes) {
+        const installedCount = installations.filter(
+          (installation) => installation.manifest.runtime === runtime.name,
+        ).length;
         this.output.line(
-          `${runtime.name.padEnd(10)} ${runtime.supportLevel.padEnd(6)} ${runtime.description}`,
+          `${runtime.name.padEnd(10)} ${runtime.supportLevel.padEnd(6)} ${String(installedCount).padStart(2)} installed  ${runtime.description}`,
         );
       }
       return;
@@ -92,11 +107,49 @@ export class CliApplication {
         platforms: runtime.supportedPlatforms,
         defaultBackend: runtime.defaultBackend,
         description: runtime.description,
+        installations: installations
+          .filter((installation) => installation.manifest.runtime === runtime.name)
+          .map((installation) => installation.manifest),
       })),
     });
   }
 
+  private async runDoctor(): Promise<void> {
+    const doctorService = this.services.doctorService;
+    if (doctorService === undefined) {
+      throw new AlriError("Diagnostics are not configured.", {
+        code: "unexpected",
+      });
+    }
+    const report = await doctorService.inspect();
+    if (this.output.isJson) {
+      this.output.data(report);
+      return;
+    }
+    this.output.line(`System: ${report.platform}/${report.architecture}`);
+    for (const check of report.checks) {
+      this.output.line(
+        `${check.status.padEnd(7)} ${check.name.padEnd(20)} ${check.message}`,
+      );
+    }
+  }
+
   private async installRuntime(arguments_: CliArguments): Promise<void> {
+    arguments_.assertOnlyOptions([
+      "backend",
+      "cudaVersion",
+      "help",
+      "json",
+      "reinstall",
+      "syclPrecision",
+      "version",
+    ]);
+    if (arguments_.passthrough.length > 0) {
+      throw new AlriError("The install command does not accept passthrough arguments.", {
+        code: "invalidArguments",
+        exitCode: 2,
+      });
+    }
     const runtimeValue = arguments_.positionals[1];
     if (runtimeValue === undefined || !isRuntimeName(runtimeValue)) {
       throw new AlriError(

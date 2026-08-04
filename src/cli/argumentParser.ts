@@ -82,6 +82,25 @@ export class CliArguments {
 
     return typeof value === "string" ? [value] : value;
   }
+
+  public assertOnlyOptions(allowedNames: readonly string[]): void {
+    const allowed = new Set(allowedNames.map(toCamelCase));
+    const unknown = [...this.options.keys()].filter((name) => !allowed.has(name));
+    if (unknown.length === 0) {
+      return;
+    }
+
+    throw new AlriError(
+      `Unknown option${unknown.length === 1 ? "" : "s"}: ${unknown
+        .map((name) => `--${toKebabCase(name)}`)
+        .join(", ")}`,
+      {
+        code: "invalidArguments",
+        exitCode: 2,
+        hint: "Run the command with --help to see available options.",
+      },
+    );
+  }
 }
 
 export function parseArguments(argv: readonly string[]): CliArguments {
@@ -209,4 +228,8 @@ function toCamelCase(value: string): string {
 
 function nextTokenAcceptsValue(value: string | undefined): value is string {
   return value !== undefined && !value.startsWith("-");
+}
+
+function toKebabCase(value: string): string {
+  return value.replace(/[A-Z]/gu, (character) => `-${character.toLowerCase()}`);
 }
