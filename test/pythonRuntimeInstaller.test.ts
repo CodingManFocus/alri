@@ -504,6 +504,78 @@ test("installs SGLang into only the ALRI-managed virtual environment", async () 
   );
 });
 
+test("uses explicit bounded timeouts without weakening cancellation", async () => {
+  const commandExecutor = new FakeCommandExecutor("0.26.0");
+  const controller = new AbortController();
+  const installer = new PythonRuntimeInstaller(vllmRuntimeDefinition, {
+    commandExecutor,
+    fileSystem: new FakeFileSystem(commandExecutor),
+    platform: "linux",
+    architecture: "x64",
+    createId: () => "timeout-policy",
+    acquireInstallLock: noOpInstallLock,
+  });
+
+  await installer.install({
+    installationDirectory: "/managed/vllm",
+    pythonExecutablePath: "/usr/bin/python3",
+    signal: controller.signal,
+  });
+
+  const timeoutFor = (
+    predicate: (command: CommandSpec) => boolean,
+  ): number | undefined => {
+    const index = commandExecutor.commands.findIndex(predicate);
+    assert.notEqual(index, -1);
+    return commandExecutor.runOptions[index]?.timeoutMilliseconds;
+  };
+  assert.equal(
+    timeoutFor(
+      (command) =>
+        command.executablePath === "/usr/bin/python3" &&
+        command.arguments[0] === "-I",
+    ),
+    15_000,
+  );
+  assert.deepEqual(
+    commandExecutor.commands.flatMap((command, index) =>
+      command.executablePath === "nvidia-smi"
+        ? [commandExecutor.runOptions[index]?.timeoutMilliseconds]
+        : [],
+    ),
+    [15_000, 15_000],
+  );
+  assert.equal(
+    timeoutFor((command) => command.arguments[1] === "venv"),
+    10 * 60 * 1_000,
+  );
+  assert.equal(
+    timeoutFor((command) => command.arguments[1] === "pip"),
+    60 * 60 * 1_000,
+  );
+  assert.deepEqual(
+    commandExecutor.commands.flatMap((command, index) =>
+      command.arguments[0] === "-I" &&
+      command.executablePath !== "/usr/bin/python3"
+        ? [commandExecutor.runOptions[index]?.timeoutMilliseconds]
+        : [],
+    ),
+    [30_000, 30_000],
+  );
+  assert.equal(
+    commandExecutor.runOptions.every(
+      (options) => options?.signal === controller.signal,
+    ),
+    true,
+  );
+  assert.equal(
+    commandExecutor.runOptions.every(
+      (options) => options?.timeoutMilliseconds !== undefined,
+    ),
+    true,
+  );
+});
+
 test("uses the canonical sys.executable returned for an automatic Python candidate", async () => {
   const commandExecutor = new FakeCommandExecutor("0.26.0");
   const fileSystem = new FakeFileSystem(commandExecutor);

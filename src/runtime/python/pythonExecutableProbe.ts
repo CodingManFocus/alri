@@ -16,6 +16,7 @@ const pythonProbeScript = [
   "libc_name, libc_version = platform.libc_ver()",
   "print(json.dumps({'executable': os.path.realpath(sys.executable), 'implementation': platform.python_implementation(), 'version': platform.python_version(), 'versionInfo': [sys.version_info.major, sys.version_info.minor, sys.version_info.micro], 'platform': sys.platform, 'hasVenv': importlib.util.find_spec('venv') is not None, 'hasEnsurepip': importlib.util.find_spec('ensurepip') is not None, 'libcName': libc_name, 'libcVersion': libc_version}))",
 ].join("; ");
+const pythonExecutableProbeTimeoutMilliseconds = 15_000;
 
 export class PythonExecutableProbe {
   public constructor(private readonly commandExecutor: PythonRuntimeCommandExecutor) {}
@@ -38,7 +39,10 @@ export class PythonExecutableProbe {
       try {
         const result = await this.commandExecutor.run(
           createPythonProbeCommand(executablePath),
-          signal === undefined ? undefined : { signal },
+          {
+            ...(signal === undefined ? {} : { signal }),
+            timeoutMilliseconds: pythonExecutableProbeTimeoutMilliseconds,
+          },
         );
         throwIfPythonRuntimeCancelled(signal);
         if (result.exitCode !== 0) {

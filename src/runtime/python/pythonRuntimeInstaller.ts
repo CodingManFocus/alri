@@ -38,12 +38,17 @@ import type {
   NvidiaEnvironmentInfo,
   PythonExecutableInfo,
   PythonRuntimeCommandExecutor,
+  PythonRuntimeCommandRunOptions,
   PythonRuntimeDefinition,
   PythonRuntimeFileSystem,
   PythonRuntimeInstallPlan,
   PythonRuntimeInstallRequest,
   PythonRuntimeInstallResult,
 } from "./pythonRuntimeTypes.js";
+
+const virtualEnvironmentCreationTimeoutMilliseconds = 10 * 60 * 1_000;
+const packageInstallationTimeoutMilliseconds = 60 * 60 * 1_000;
+const packageVerificationTimeoutMilliseconds = 30_000;
 
 export interface PythonRuntimeInstallerDependencies {
   readonly commandExecutor: PythonRuntimeCommandExecutor;
@@ -216,6 +221,7 @@ export class PythonRuntimeInstaller {
           `create the ${this.definition.displayName} candidate virtual environment`,
           "Install the OS package that provides Python venv/ensurepip. ALRI does not modify system Python.",
           request.signal,
+          virtualEnvironmentCreationTimeoutMilliseconds,
         );
         await assertManagedPythonEnvironmentDirectory(
           this.fileSystem,
@@ -227,6 +233,7 @@ export class PythonRuntimeInstaller {
           `install ${candidatePlan.packageRequirement}`,
           "Check network access and the documented Python/CUDA compatibility. ALRI does not install GPU drivers or CUDA.",
           request.signal,
+          packageInstallationTimeoutMilliseconds,
         );
         await this.verifyInstallation(candidatePlan, request.signal);
         const installedPackage = await activatePythonVirtualEnvironment({
@@ -445,6 +452,7 @@ export class PythonRuntimeInstaller {
       `verify ${plan.packageRequirement}`,
       "Retry the installation. The ALRI-managed virtual environment may be incomplete.",
       signal,
+      packageVerificationTimeoutMilliseconds,
     );
     const installedPackage = parseInstalledPythonPackage(result.stdout);
     if (installedPackage.distributionVersion !== plan.packageVersion) {
@@ -492,13 +500,18 @@ export class PythonRuntimeInstaller {
     operation: string,
     hint: string,
     signal: AbortSignal | undefined,
+    timeoutMilliseconds: number,
   ): Promise<CommandResult> {
     throwIfPythonRuntimeCancelled(signal);
     let result: CommandResult;
     try {
+      const options: PythonRuntimeCommandRunOptions = {
+        ...(signal === undefined ? {} : { signal }),
+        timeoutMilliseconds,
+      };
       result = await this.dependencies.commandExecutor.run(
         command,
-        signal === undefined ? undefined : { signal },
+        options,
       );
     } catch (error) {
       rethrowIfPythonRuntimeCancelled(error, signal);

@@ -11,6 +11,7 @@ import type {
 } from "./pythonRuntimeTypes.js";
 
 const nvidiaSmiExecutable = "nvidia-smi";
+const nvidiaEnvironmentProbeTimeoutMilliseconds = 15_000;
 
 export class NvidiaEnvironmentProbe {
   public constructor(private readonly commandExecutor: PythonRuntimeCommandExecutor) {}
@@ -20,7 +21,7 @@ export class NvidiaEnvironmentProbe {
     try {
       const deviceResult = await this.commandExecutor.run(
         createNvidiaDeviceQueryCommand(),
-        signal === undefined ? undefined : { signal },
+        createProbeRunOptions(signal),
       );
       throwIfPythonRuntimeCancelled(signal);
       if (deviceResult.exitCode !== 0) {
@@ -32,7 +33,7 @@ export class NvidiaEnvironmentProbe {
 
       const summaryResult = await this.commandExecutor.run(
         createNvidiaSummaryCommand(),
-        signal === undefined ? undefined : { signal },
+        createProbeRunOptions(signal),
       );
       throwIfPythonRuntimeCancelled(signal);
       if (summaryResult.exitCode !== 0) {
@@ -61,6 +62,16 @@ export class NvidiaEnvironmentProbe {
       );
     }
   }
+}
+
+function createProbeRunOptions(signal: AbortSignal | undefined): {
+  readonly signal?: AbortSignal;
+  readonly timeoutMilliseconds: number;
+} {
+  return {
+    ...(signal === undefined ? {} : { signal }),
+    timeoutMilliseconds: nvidiaEnvironmentProbeTimeoutMilliseconds,
+  };
 }
 
 export function createNvidiaDeviceQueryCommand(): ShellFreeCommandSpec {

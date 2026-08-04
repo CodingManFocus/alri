@@ -165,4 +165,5 @@ export interface PythonRuntimeCommandExecutor {
 
 export interface PythonRuntimeCommandRunOptions {
   readonly signal?: AbortSignal;
+  readonly timeoutMilliseconds?: number;
 }
