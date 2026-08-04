@@ -374,7 +374,7 @@ function timeoutError(
 
 function portUnavailableError(host: string, port: number, cause: Error): AlriError {
   return new AlriError(
-    `Cannot start llama.cpp because ${host}:${port} is unavailable (${cause.message}).`,
+    `Cannot start the model server because ${host}:${port} is unavailable (${cause.message}).`,
     {
       code: "serverStartFailed",
       cause,
