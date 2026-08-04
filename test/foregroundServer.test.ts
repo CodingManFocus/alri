@@ -363,9 +363,9 @@ const noOpIdentityVerifier = {
 function createManifest(): RuntimeInstallManifest {
   return {
     schemaVersion: 1,
-    installId: "llama.cpp@b10000/test",
+    installId: "llama.cpp@b10250/test",
     runtime: "llama.cpp",
-    version: "b10000",
+    version: "b10250",
     backend: "cpu",
     platform: process.platform,
     architecture: process.arch,

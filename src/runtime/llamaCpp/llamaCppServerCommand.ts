@@ -4,6 +4,7 @@ import { isIP } from "node:net";
 import { AlriError } from "../../domain/errors.js";
 import type { RuntimeInstallManifest } from "../../domain/installation.js";
 import type { CommandSpec } from "../../domain/process.js";
+import { assertManagedLlamaCppServeVersion } from "./llamaCppManagedServeCompatibility.js";
 
 export type LlamaCppGpuLayers = number | "auto" | "all";
 export type LlamaCppFlashAttention = boolean | "auto";
@@ -86,6 +87,7 @@ export function createLlamaCppServerLaunch(
   request: LlamaCppServerCommandRequest,
 ): LlamaCppServerLaunch {
   validateManifest(request.manifest);
+  assertManagedLlamaCppServeVersion(request.manifest.version);
   const installationDirectory = resolve(request.installationDirectory);
   const executable = selectServerExecutable(
     request.manifest,

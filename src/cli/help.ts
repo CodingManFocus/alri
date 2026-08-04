@@ -80,6 +80,7 @@ Safe defaults:
   llama.cpp is the default runtime. Servers bind only to loopback by default:
   llama.cpp 127.0.0.1:8080, SGLang 127.0.0.1:30000, vLLM 127.0.0.1:8000.
   Non-loopback hosts require --allow-network.
+  Managed llama.cpp serving requires an official b10250 or newer runtime.
 
 Core options:
   --runtime <runtime>            llama.cpp (default), sglang, or vllm

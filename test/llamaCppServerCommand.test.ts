@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { AlriError } from "../src/domain/errors.js";
 import type { RuntimeInstallManifest } from "../src/domain/installation.js";
 import {
   createLlamaCppServerCommand,
   createLlamaCppServerLaunch,
 } from "../src/runtime/llamaCpp/llamaCppServerCommand.js";
 
-const installationDirectory = "/opt/alri/llama.cpp/b10000/cpu";
+const installationDirectory = "/opt/alri/llama.cpp/b10250/cpu";
 const modelPath = "/models/tiny-chat.gguf";
 
 test("prefers the unified llama serve command with explicit safe defaults", () => {
@@ -46,6 +47,28 @@ test("falls back to llama-server when the unified executable is unavailable", ()
   assert.equal(command.executablePath, `${installationDirectory}/files/llama-server`);
   assert.equal(command.arguments[0], "--model");
   assert.ok(!command.arguments.includes("serve"));
+});
+
+test("fails closed for historical server dialects before executable selection", () => {
+  const historicalManifest = {
+    ...createManifest({}),
+    installId: "llama.cpp@b3143/test",
+    version: "b3143",
+  } satisfies RuntimeInstallManifest;
+
+  assert.throws(
+    () =>
+      createLlamaCppServerCommand({
+        manifest: historicalManifest,
+        installationDirectory,
+        modelPath,
+      }),
+    (error: unknown) =>
+      error instanceof AlriError &&
+      error.code === "unsupportedRuntime" &&
+      /official b10250 or newer/u.test(error.message) &&
+      /alri run llama\.cpp/u.test(error.hint ?? ""),
+  );
 });
 
 test("keeps an explicit macOS CPU installation off Metal by default", () => {
@@ -213,9 +236,9 @@ function createManifest(
 ): RuntimeInstallManifest {
   return {
     schemaVersion: 1,
-    installId: "llama.cpp@b10000/test",
+    installId: "llama.cpp@b10250/test",
     runtime: "llama.cpp",
-    version: "b10000",
+    version: "b10250",
     backend: target.backend,
     platform: target.platform,
     architecture: target.architecture,

@@ -155,6 +155,23 @@ test("requires an installed llama.cpp runtime before serving", async () => {
   );
 });
 
+test("documents the managed llama.cpp serve compatibility floor", async () => {
+  const capture = createOutputCapture();
+  const command = new ServeCliCommand(
+    capture.output,
+    { resolve: async () => resolvedModel },
+    { getSelected: async () => undefined },
+    { run: async () => ({ exitCode: 0, signal: null }) },
+  );
+
+  await command.run(parseArguments(["serve", "--help"]));
+
+  assert.match(
+    capture.stdout(),
+    /Managed llama\.cpp serving requires an official b10250 or newer runtime\./u,
+  );
+});
+
 test("lists and runs discovered llama.cpp tools with passthrough isolation", async () => {
   const capture = createOutputCapture();
   let spawnedCommand: CommandSpec | undefined;
