@@ -255,22 +255,13 @@ export class LlamaCppInstaller {
           stage: "activate",
           message: `Activating llama.cpp ${release.tag}.`,
         });
-        await replaceDirectoryAtomically(
+        return await activateInstallation(
           stagingDirectory,
           installDirectory,
           request.reinstall === true,
           operationId,
+          this.installationStore,
         );
-        const installed = await this.installationStore.readInstallation(
-          installDirectory,
-        );
-        if (installed === undefined) {
-          throw new AlriError("Installed llama.cpp manifest is missing.", {
-            code: "runtimeInstallFailed",
-          });
-        }
-        await this.installationStore.select(installed);
-        return installed;
       } finally {
         await rm(stagingDirectory, { recursive: true, force: true });
       }
@@ -390,12 +381,13 @@ function resolveArtifactVariant(
   return undefined;
 }
 
-async function replaceDirectoryAtomically(
+async function activateInstallation(
   stagingDirectory: string,
   installDirectory: string,
   reinstall: boolean,
   operationId: string,
-): Promise<void> {
+  installationStore: RuntimeInstallationStore,
+): Promise<InstalledRuntime> {
   const destinationExists = await pathExists(installDirectory);
   if (destinationExists && !reinstall) {
     throw new AlriError(`Runtime is already installed at ${installDirectory}.`, {
@@ -404,20 +396,57 @@ async function replaceDirectoryAtomically(
   }
 
   const backupDirectory = `${installDirectory}.backup-${operationId}`;
+  if (await pathExists(backupDirectory)) {
+    throw new AlriError(`Activation backup already exists: ${backupDirectory}.`, {
+      code: "stateInvalid",
+      hint: "Inspect the backup before retrying the installation.",
+    });
+  }
   if (destinationExists) {
     await rename(installDirectory, backupDirectory);
   }
 
+  let activated = false;
+  let installed: InstalledRuntime;
   try {
     await rename(stagingDirectory, installDirectory);
+    activated = true;
+    const activatedInstallation = await installationStore.readInstallation(
+      installDirectory,
+    );
+    if (activatedInstallation === undefined) {
+      throw new AlriError("Installed llama.cpp manifest is missing.", {
+        code: "runtimeInstallFailed",
+      });
+    }
+    await installationStore.select(activatedInstallation);
+    installed = activatedInstallation;
   } catch (error) {
-    if (destinationExists && !(await pathExists(installDirectory))) {
-      await rename(backupDirectory, installDirectory);
+    try {
+      if (activated && (await pathExists(installDirectory))) {
+        await rm(installDirectory, { recursive: true, force: true });
+      }
+      if (destinationExists && (await pathExists(backupDirectory))) {
+        await rename(backupDirectory, installDirectory);
+      }
+    } catch (rollbackError) {
+      throw new AlriError(
+        `Unable to roll back failed llama.cpp activation at ${installDirectory}.`,
+        {
+          code: "stateInvalid",
+          cause: new AggregateError(
+            [error, rollbackError],
+            "llama.cpp activation and rollback failed",
+          ),
+          hint: `Inspect ${installDirectory} and ${backupDirectory} before retrying.`,
+        },
+      );
     }
     throw error;
   }
 
   await rm(backupDirectory, { recursive: true, force: true });
+  return installed;
 }
 
 async function pathExists(filePath: string): Promise<boolean> {
