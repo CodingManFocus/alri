@@ -22,7 +22,7 @@ export class RuntimeToolCliCommand {
 
   public async run(arguments_: CliArguments): Promise<void> {
     if (arguments_.getBoolean("help")) {
-      this.output.line(runHelp.trimEnd());
+      this.output.help(runHelp.trimEnd());
       return;
     }
     arguments_.assertOnlyOptions(["help", "json", "version"]);

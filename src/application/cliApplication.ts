@@ -71,7 +71,8 @@ export class CliApplication {
     }
 
     if (command === undefined || command === "help") {
-      this.output.line(rootHelp.trimEnd());
+      this.output.banner();
+      this.output.help(rootHelp.trimEnd());
       return;
     }
 
@@ -79,7 +80,8 @@ export class CliApplication {
       arguments_.getBoolean("help") &&
       !["models", "serve", "run"].includes(command)
     ) {
-      this.output.line(rootHelp.trimEnd());
+      this.output.banner();
+      this.output.help(rootHelp.trimEnd());
       return;
     }
 
@@ -90,12 +92,14 @@ export class CliApplication {
     }
 
     if (command === "install") {
+      this.output.banner();
       await this.installRuntime(arguments_);
       return;
     }
 
     if (command === "doctor") {
       arguments_.assertOnlyOptions(["help", "json", "version"]);
+      this.output.banner();
       await this.runDoctor();
       return;
     }
@@ -109,6 +113,7 @@ export class CliApplication {
     }
 
     if (command === "serve") {
+      this.output.banner();
       await requireService(
         this.services.serveCliCommand,
         "Model serving",
@@ -140,7 +145,13 @@ export class CliApplication {
           (installation) => installation.manifest.runtime === runtime.name,
         ).length;
         this.output.line(
-          `${runtime.name.padEnd(10)} ${runtime.supportLevel.padEnd(6)} ${String(installedCount).padStart(2)} installed  ${runtime.description}`,
+          `${this.output.format(runtime.name.padEnd(10), "info")} ${this.output.format(
+            runtime.supportLevel.padEnd(6),
+            runtime.supportLevel === "stable" ? "success" : "warning",
+          )} ${this.output.format(
+            String(installedCount).padStart(2),
+            "muted",
+          )} installed  ${runtime.description}`,
         );
       }
       return;
@@ -172,10 +183,20 @@ export class CliApplication {
       this.output.data(report);
       return;
     }
-    this.output.line(`System: ${report.platform}/${report.architecture}`);
+    this.output.line(
+      `${this.output.format("System:", "heading")} ${report.platform}/${report.architecture}`,
+    );
     for (const check of report.checks) {
+      const tone =
+        check.status === "pass"
+          ? "success"
+          : check.status === "warning"
+            ? "warning"
+            : "info";
       this.output.line(
-        `${check.status.padEnd(7)} ${check.name.padEnd(20)} ${check.message}`,
+        `${this.output.format(check.status.padEnd(7), tone)} ${check.name.padEnd(
+          20,
+        )} ${check.message}`,
       );
     }
   }

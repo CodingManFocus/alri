@@ -25,7 +25,7 @@ export class ModelCliCommand {
       subcommand === "help" ||
       arguments_.getBoolean("help")
     ) {
-      this.output.line(modelsHelp.trimEnd());
+      this.output.help(modelsHelp.trimEnd());
       return;
     }
 
@@ -59,8 +59,14 @@ export class ModelCliCommand {
       return;
     }
     for (const model of models) {
+      const storage = model.managed ? "managed" : "external";
       this.output.line(
-        `${model.name.padEnd(24)} ${formatBytes(model.byteLength).padStart(10)}  ${model.managed ? "managed" : "external"}  ${model.localPath}`,
+        `${this.output.format(model.name.padEnd(24), "info")} ${formatBytes(
+          model.byteLength,
+        ).padStart(10)}  ${this.output.format(
+          storage,
+          model.managed ? "success" : "muted",
+        )}  ${model.localPath}`,
       );
     }
   }

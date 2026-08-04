@@ -37,7 +37,7 @@ export class ServeCliCommand {
 
   public async run(arguments_: CliArguments): Promise<void> {
     if (arguments_.getBoolean("help")) {
-      this.output.line(serveHelp.trimEnd());
+      this.output.help(serveHelp.trimEnd());
       return;
     }
     const runtime = arguments_.getString("runtime") ?? "llama.cpp";
