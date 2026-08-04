@@ -1,4 +1,4 @@
-import { readdir, readFile } from "node:fs/promises";
+import { mkdir, readdir, readFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
 import {
@@ -7,8 +7,10 @@ import {
   type RuntimeInstallManifest,
   type RuntimeInstallTarget,
 } from "../domain/installation.js";
+import { AlriError } from "../domain/errors.js";
 import type { RuntimeName } from "../domain/runtime.js";
 import type { AppPaths } from "./appPaths.js";
+import { FileLock } from "./fileLock.js";
 import { JsonFileStore } from "./jsonFileStore.js";
 
 interface RuntimeSelections {
@@ -21,13 +23,32 @@ export interface InstalledRuntime {
   readonly manifest: RuntimeInstallManifest;
 }
 
+export interface RuntimeSelectionLock {
+  release(): Promise<void>;
+}
+
+export interface RuntimeInstallationStoreDependencies {
+  readonly acquireSelectionLock?: (
+    lockPath: string,
+  ) => Promise<RuntimeSelectionLock>;
+}
+
 export class RuntimeInstallationStore {
   private readonly selectionStore: JsonFileStore<RuntimeSelections>;
+  private readonly acquireSelectionLock: (
+    lockPath: string,
+  ) => Promise<RuntimeSelectionLock>;
 
-  public constructor(private readonly paths: AppPaths) {
+  public constructor(
+    private readonly paths: AppPaths,
+    dependencies: RuntimeInstallationStoreDependencies = {},
+  ) {
     this.selectionStore = new JsonFileStore<RuntimeSelections>(
       join(paths.stateDirectory, "runtimeSelections.json"),
     );
+    this.acquireSelectionLock =
+      dependencies.acquireSelectionLock ??
+      ((lockPath) => FileLock.acquire(lockPath));
   }
 
   public getInstallationDirectory(target: RuntimeInstallTarget): string {
@@ -93,17 +114,55 @@ export class RuntimeInstallationStore {
       throw new Error("Installation is outside the managed runtimes directory.");
     }
 
-    const current = await this.selectionStore.read({
-      schemaVersion: 1,
-      selections: {},
-    });
-    await this.selectionStore.write({
-      schemaVersion: 1,
-      selections: {
-        ...current.selections,
-        [installation.manifest.runtime]: relativeManifestPath,
-      },
-    });
+    await mkdir(this.paths.stateDirectory, { recursive: true });
+    const lock = await this.acquireSelectionLock(
+      join(this.paths.stateDirectory, "runtimeSelections.lock"),
+    );
+    let operationFailed = false;
+    let operationError: unknown;
+    try {
+      const current = await this.selectionStore.read({
+        schemaVersion: 1,
+        selections: {},
+      });
+      await this.selectionStore.write({
+        schemaVersion: 1,
+        selections: {
+          ...current.selections,
+          [installation.manifest.runtime]: relativeManifestPath,
+        },
+      });
+    } catch (error) {
+      operationFailed = true;
+      operationError = error;
+      throw error;
+    } finally {
+      try {
+        await lock.release();
+      } catch (releaseError) {
+        if (operationFailed) {
+          throw new AlriError(
+            "Runtime selection update failed and its lock could not be released.",
+            {
+              code: "stateInvalid",
+              cause: new AggregateError(
+                [operationError, releaseError],
+                "Runtime selection and lock release failed",
+              ),
+              hint: "Inspect the runtime selection state and lock before retrying.",
+            },
+          );
+        }
+        throw new AlriError(
+          "Runtime selection was updated, but its lock could not be released.",
+          {
+            code: "stateInvalid",
+            cause: releaseError,
+            hint: "Inspect the runtime selection lock before retrying.",
+          },
+        );
+      }
+    }
   }
 
   public async getSelected(
