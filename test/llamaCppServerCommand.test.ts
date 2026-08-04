@@ -190,6 +190,14 @@ test("rejects relative models and managed passthrough overrides", () => {
       }),
     /control characters/u,
   );
+  assert.throws(
+    () =>
+      createLlamaCppServerCommand({
+        ...baseRequest,
+        alias: "z,a",
+      }),
+    /cannot contain commas/u,
+  );
 });
 
 function createManifest(

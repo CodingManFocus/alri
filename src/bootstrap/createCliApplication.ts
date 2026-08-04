@@ -12,6 +12,11 @@ import type { CliOutput } from "../cli/output.js";
 import { resolveAppPaths } from "../infrastructure/appPaths.js";
 import { extractArchive } from "../infrastructure/archive/archiveExtractor.js";
 import { HttpClient } from "../infrastructure/http/index.js";
+import {
+  LlamaCppServerIdentityVerifier,
+  PythonServerIdentityVerifier,
+} from "../infrastructure/http/serverIdentityVerifier.js";
+import { ManagedEndpointLeaseManager } from "../infrastructure/managedEndpointLease.js";
 import { CommandRunner } from "../infrastructure/process/commandRunner.js";
 import { ForegroundProcess } from "../infrastructure/process/foregroundProcess.js";
 import { RuntimeInstallationStore } from "../infrastructure/runtimeInstallationStore.js";
@@ -38,6 +43,9 @@ export function createCliApplication(output: CliOutput): CliApplication {
   });
   const commandRunner = new CommandRunner();
   const installationStore = new RuntimeInstallationStore(paths);
+  const endpointLeaseProvider = new ManagedEndpointLeaseManager(
+    paths.stateDirectory,
+  );
   const llamaCppInstaller = new LlamaCppInstaller({
     paths,
     releaseSource: releaseClient,
@@ -80,13 +88,19 @@ export function createCliApplication(output: CliOutput): CliApplication {
   const pythonRuntimeServeCliCommand = new PythonRuntimeServeCliCommand(
     output,
     installationStore,
-    new PythonRuntimeForegroundServer(),
+    new PythonRuntimeForegroundServer({
+      endpointLeaseProvider,
+      identityVerifier: new PythonServerIdentityVerifier(),
+    }),
   );
   const serveCliCommand = new ServeCliCommand(
     output,
     modelManager,
     installationStore,
-    new LlamaCppForegroundServer(),
+    new LlamaCppForegroundServer({
+      endpointLeaseProvider,
+      identityVerifier: new LlamaCppServerIdentityVerifier(),
+    }),
     pythonRuntimeServeCliCommand,
   );
   const runtimeToolCliCommand = new RuntimeToolCliCommand(

@@ -49,6 +49,8 @@ export interface LlamaCppServerLaunch {
   readonly host: string;
   readonly port: number;
   readonly alias: string;
+  readonly modelPath: string;
+  readonly apiKeyFile?: string;
 }
 
 const protectedPassthroughOptions = new Set([
@@ -104,6 +106,10 @@ export function createLlamaCppServerLaunch(
 
   const port = validateInteger("port", request.port ?? 8080, 1, 65_535);
   const alias = resolveAlias(request.alias, modelPath);
+  const apiKeyFile =
+    request.apiKeyFile === undefined
+      ? undefined
+      : validateAbsoluteFilePath(request.apiKeyFile, "apiKeyFile");
   const passthroughArguments = validatePassthroughArguments(
     request.passthroughArguments ?? [],
   );
@@ -117,7 +123,7 @@ export function createLlamaCppServerLaunch(
     "--alias",
     alias,
     "--no-ui",
-    ...createStableOptionArguments(request),
+    ...createStableOptionArguments(request, apiKeyFile),
     ...passthroughArguments,
   ];
 
@@ -132,6 +138,8 @@ export function createLlamaCppServerLaunch(
     host,
     port,
     alias,
+    modelPath,
+    ...(apiKeyFile === undefined ? {} : { apiKeyFile }),
   };
 }
 
@@ -149,6 +157,7 @@ export function isLoopbackHost(host: string): boolean {
 
 function createStableOptionArguments(
   request: LlamaCppServerCommandRequest,
+  apiKeyFile: string | undefined,
 ): readonly string[] {
   const arguments_: string[] = [];
   appendInteger(arguments_, "--ctx-size", "ctxSize", request.ctxSize, 0);
@@ -219,11 +228,8 @@ function createStableOptionArguments(
     arguments_.push("--metrics");
   }
   appendBooleanPair(arguments_, request.slots, "--slots", "--no-slots");
-  if (request.apiKeyFile !== undefined) {
-    arguments_.push(
-      "--api-key-file",
-      validateAbsoluteFilePath(request.apiKeyFile, "apiKeyFile"),
-    );
+  if (apiKeyFile !== undefined) {
+    arguments_.push("--api-key-file", apiKeyFile);
   }
   if (request.offline === true) {
     arguments_.push("--offline");
@@ -336,10 +342,11 @@ function resolveAlias(alias: string | undefined, modelPath: string): string {
     alias === undefined ? basename(modelPath, extname(modelPath)) : alias.trim();
   if (
     resolved.length === 0 ||
+    resolved.includes(",") ||
     /[\u0000-\u001f\u007f-\u009f]/u.test(resolved)
   ) {
     throw invalidArguments(
-      "alias must be non-empty and cannot contain control characters.",
+      "alias must be non-empty and cannot contain commas or control characters.",
     );
   }
 

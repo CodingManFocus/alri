@@ -12,6 +12,10 @@ import type {
   HttpReadinessProbeOptions,
   HttpReadinessProbeResult,
 } from "../src/infrastructure/http/readinessProbe.js";
+import {
+  PythonServerIdentityVerifier,
+  type PythonServerIdentityRequest,
+} from "../src/infrastructure/http/serverIdentityVerifier.js";
 import type {
   ForegroundProcessExit,
   ForegroundProcessHandle,
@@ -31,8 +35,16 @@ test("preflights, reports SGLang readiness, and returns the child exit unchanged
   const child = createControlledChild();
   const controller = new AbortController();
   let readinessOptions: HttpReadinessProbeOptions | undefined;
+  let identityRequest: PythonServerIdentityRequest | undefined;
   let readyResult: PythonRuntimeForegroundServerReady | undefined;
   const server = new PythonRuntimeForegroundServer({
+    ...noOpServerDependencies,
+    identityVerifier: {
+      verify: async (request) => {
+        operations.push("identity");
+        identityRequest = request;
+      },
+    },
     portAvailabilityProbe: {
       assertAvailable: async (host, port) => {
         operations.push(`preflight:${host}:${port}`);
@@ -85,12 +97,15 @@ test("preflights, reports SGLang readiness, and returns the child exit unchanged
     "preflight:127.0.0.1:30000",
     "spawn:/managed/sglang/venv/bin/python",
     "readiness:http://127.0.0.1:30000/health",
+    "identity",
     "ready",
   ]);
   assert.equal(readinessOptions?.timeoutMilliseconds, 15_000);
   assert.equal(readinessOptions?.intervalMilliseconds, 100);
   assert.equal(readinessOptions?.signal, controller.signal);
   assert.equal(readinessOptions?.earlyExit, child.handle.exit);
+  assert.equal(identityRequest?.expectedModelId, "meta-llama/Llama-3.1-8B-Instruct");
+  assert.equal(identityRequest?.expectedModel, "meta-llama/Llama-3.1-8B-Instruct");
   assert.deepEqual(readyResult, {
     endpoint: "http://127.0.0.1:30000/health",
     attempts: 3,
@@ -113,6 +128,7 @@ test("maps each discriminated request to its runtime builder and explicit defaul
   const preflights: Array<readonly [string, number]> = [];
   let currentChild = createControlledChild();
   const server = new PythonRuntimeForegroundServer({
+    ...noOpServerDependencies,
     sglangCommandBuilder: (directory, options) => {
       sglangDirectory = directory;
       sglangOptions = options;
@@ -244,6 +260,7 @@ test("rejects manifest problems before builder, preflight, or spawn", async (con
       let preflightCount = 0;
       let spawnCount = 0;
       const server = new PythonRuntimeForegroundServer({
+        ...noOpServerDependencies,
         sglangCommandBuilder: (directory, options) => {
           builderCount += 1;
           return buildSglangServerCommand(directory, options);
@@ -284,6 +301,7 @@ test("rejects unsafe builder results before preflight or spawn", async (context)
       let preflightCount = 0;
       let spawnCount = 0;
       const server = new PythonRuntimeForegroundServer({
+        ...noOpServerDependencies,
         sglangCommandBuilder: (directory, options) => {
           const command = buildSglangServerCommand(directory, options);
           if (kind === "shell") {
@@ -340,6 +358,7 @@ test("preserves the builder network opt-in contract before spawning", async () =
   let preflightCount = 0;
   let spawnCount = 0;
   const server = new PythonRuntimeForegroundServer({
+    ...noOpServerDependencies,
     portAvailabilityProbe: {
       assertAvailable: async () => {
         preflightCount += 1;
@@ -367,10 +386,35 @@ test("preserves the builder network opt-in contract before spawning", async () =
   assert.equal(spawnCount, 0);
 });
 
+test("rejects an SGLang served model name containing a colon before spawning", async () => {
+  let preflightCount = 0;
+  const server = new PythonRuntimeForegroundServer({
+    ...noOpServerDependencies,
+    portAvailabilityProbe: {
+      assertAvailable: async () => {
+        preflightCount += 1;
+      },
+    },
+  });
+
+  await assert.rejects(
+    server.run({
+      runtime: "sglang",
+      manifest: createManifest("sglang"),
+      installationDirectory: "/managed/sglang",
+      model: "model",
+      servedModelName: "unsafe:name",
+    }),
+    /cannot contain a colon/u,
+  );
+  assert.equal(preflightCount, 0);
+});
+
 test("does not spawn when port preflight fails", async () => {
   const expectedError = new Error("occupied");
   let spawnCount = 0;
   const server = new PythonRuntimeForegroundServer({
+    ...noOpServerDependencies,
     portAvailabilityProbe: {
       assertAvailable: async () => {
         throw expectedError;
@@ -400,6 +444,7 @@ test("does not report ready when the owned child exits at the readiness boundary
   const child = createControlledChild();
   let readyCalled = false;
   const server = new PythonRuntimeForegroundServer({
+    ...noOpServerDependencies,
     portAvailabilityProbe: { assertAvailable: async () => undefined },
     foregroundProcess: { start: () => child.handle },
     readinessProbe: { waitForReady: readyImmediately },
@@ -425,6 +470,102 @@ test("does not report ready when the owned child exits at the readiness boundary
   assert.deepEqual(child.terminationSignals, ["SIGTERM"]);
 });
 
+test("rejects foreign Python health before a child exits 50ms later", async () => {
+  const operations: string[] = [];
+  let readyCalled = false;
+  let resolveExit: (result: ForegroundProcessExit) => void = () => undefined;
+  const exit = new Promise<ForegroundProcessExit>((resolvePromise) => {
+    resolveExit = resolvePromise;
+  });
+  const server = new PythonRuntimeForegroundServer({
+    endpointLeaseProvider: {
+      acquire: async () => {
+        operations.push("lease");
+        return {
+          release: async () => {
+            operations.push("release");
+          },
+        };
+      },
+    },
+    portAvailabilityProbe: {
+      assertAvailable: async () => {
+        operations.push("preflight");
+      },
+    },
+    foregroundProcess: {
+      start: () => {
+        operations.push("spawn");
+        setTimeout(() => {
+          operations.push("exit");
+          resolveExit({ exitCode: 1, signal: null });
+        }, 50);
+        return {
+          exit,
+          terminate: () => {
+            operations.push("terminate");
+            return true;
+          },
+        };
+      },
+    },
+    readinessProbe: {
+      waitForReady: async (endpoint) => {
+        operations.push("health");
+        return {
+          endpoint: String(endpoint),
+          attempts: 1,
+          elapsedMilliseconds: 0,
+        };
+      },
+    },
+    identityVerifier: new PythonServerIdentityVerifier({
+      fetch: async (endpoint) => {
+        operations.push(`identity:${endpoint}`);
+        return {
+          status: 200,
+          json: async () => ({
+            object: "list",
+            data: [
+              {
+                id: "foreign",
+                object: "model",
+                owned_by: "vllm",
+                root: "foreign",
+                parent: null,
+              },
+            ],
+          }),
+        };
+      },
+    }),
+  });
+
+  await assert.rejects(
+    server.run({
+      runtime: "vllm",
+      manifest: createManifest("vllm"),
+      installationDirectory: "/managed/vllm",
+      model: "owned-model",
+      onReady: () => {
+        readyCalled = true;
+      },
+    }),
+    /identity verification failed/u,
+  );
+  assert.equal(readyCalled, false);
+  assert.deepEqual(operations, [
+    "lease",
+    "preflight",
+    "spawn",
+    "health",
+    "identity:http://127.0.0.1:8000/v1/models",
+    "terminate",
+    "exit",
+    "release",
+  ]);
+});
+
 test("cancels startup before readiness and cleans its AbortSignal listener", async () => {
   const controller = new AbortController();
   const expectedError = new Error("cancel before ready");
@@ -434,6 +575,7 @@ test("cancels startup before readiness and cleans its AbortSignal listener", asy
     notifyProbeStarted = resolvePromise;
   });
   const server = new PythonRuntimeForegroundServer({
+    ...noOpServerDependencies,
     portAvailabilityProbe: { assertAvailable: async () => undefined },
     foregroundProcess: { start: () => child.handle },
     readinessProbe: {
@@ -468,6 +610,7 @@ test("cancels the owned child after readiness and cleans its AbortSignal listene
     notifyReady = resolvePromise;
   });
   const server = new PythonRuntimeForegroundServer({
+    ...noOpServerDependencies,
     portAvailabilityProbe: { assertAvailable: async () => undefined },
     foregroundProcess: { start: () => child.handle },
     readinessProbe: { waitForReady: readyImmediately },
@@ -499,6 +642,7 @@ test("an already aborted request performs no validation, preflight, or spawn", a
   let preflightCount = 0;
   let spawnCount = 0;
   const server = new PythonRuntimeForegroundServer({
+    ...noOpServerDependencies,
     portAvailabilityProbe: {
       assertAvailable: async () => {
         preflightCount += 1;
@@ -531,6 +675,7 @@ test("terminates the owned child when onReady throws", async () => {
   const expectedError = new Error("consumer failed");
   const child = createControlledChild();
   const server = new PythonRuntimeForegroundServer({
+    ...noOpServerDependencies,
     portAvailabilityProbe: { assertAvailable: async () => undefined },
     foregroundProcess: { start: () => child.handle },
     readinessProbe: { waitForReady: readyImmediately },
@@ -569,6 +714,7 @@ function createControlledChild(): ControlledChild {
       exit,
       terminate: (signal = "SIGTERM") => {
         terminationSignals.push(signal);
+        resolveExit({ exitCode: null, signal });
         return true;
       },
     },
@@ -576,6 +722,15 @@ function createControlledChild(): ControlledChild {
     resolveExit,
   };
 }
+
+const noOpServerDependencies = {
+  endpointLeaseProvider: {
+    acquire: async () => ({ release: async () => undefined }),
+  },
+  identityVerifier: {
+    verify: async () => undefined,
+  },
+};
 
 async function readyImmediately(
   endpoint: string | URL,

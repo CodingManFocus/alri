@@ -5,6 +5,7 @@ import test from "node:test";
 import type { RuntimeInstallManifest } from "../src/domain/installation.js";
 import { LlamaCppForegroundServer } from "../src/application/foregroundServer.js";
 import type { HealthProbeOptions } from "../src/infrastructure/http/healthProbe.js";
+import { LlamaCppServerIdentityVerifier } from "../src/infrastructure/http/serverIdentityVerifier.js";
 import {
   ForegroundProcess,
   type ForegroundChildProcess,
@@ -82,6 +83,8 @@ test("preflights the port, reports readiness, then returns the server exit", asy
   let readyAlias = "";
   let healthOptions: HealthProbeOptions | undefined;
   const server = new LlamaCppForegroundServer({
+    endpointLeaseProvider: noOpEndpointLeaseProvider,
+    identityVerifier: noOpIdentityVerifier,
     portAvailabilityProbe: {
       assertAvailable: async (host, port) => {
         operations.push(`preflight:${host}:${port}`);
@@ -138,6 +141,8 @@ test("does not announce a pre-existing server when the owned child exits", async
   let readyCalled = false;
   let terminateCount = 0;
   const server = new LlamaCppForegroundServer({
+    endpointLeaseProvider: noOpEndpointLeaseProvider,
+    identityVerifier: noOpIdentityVerifier,
     portAvailabilityProbe: { assertAvailable: async () => undefined },
     foregroundProcess: {
       start: () => ({
@@ -179,6 +184,8 @@ test("does not announce a pre-existing server when the owned child exits", async
 test("does not spawn when the requested port is unavailable", async () => {
   let spawnCount = 0;
   const server = new LlamaCppForegroundServer({
+    endpointLeaseProvider: noOpEndpointLeaseProvider,
+    identityVerifier: noOpIdentityVerifier,
     portAvailabilityProbe: {
       assertAvailable: async () => {
         throw new Error("occupied");
@@ -226,6 +233,132 @@ test(
     }
   },
 );
+
+test("rejects foreign health before a child exits 50ms later", async () => {
+  const operations: string[] = [];
+  let readyCalled = false;
+  let resolveExit: (result: ForegroundProcessExit) => void = () => undefined;
+  const exit = new Promise<ForegroundProcessExit>((resolvePromise) => {
+    resolveExit = resolvePromise;
+  });
+  const identityVerifier = new LlamaCppServerIdentityVerifier({
+    fetch: async (endpoint) => {
+      operations.push(`identity:${endpoint}`);
+      return {
+        status: 200,
+        json: async () => ({
+          object: "list",
+          data: [
+            { id: "foreign", object: "model", owned_by: "llamacpp" },
+          ],
+        }),
+      };
+    },
+  });
+  const server = new LlamaCppForegroundServer({
+    endpointLeaseProvider: {
+      acquire: async () => {
+        operations.push("lease");
+        return {
+          release: async () => {
+            operations.push("release");
+          },
+        };
+      },
+    },
+    portAvailabilityProbe: {
+      assertAvailable: async () => {
+        operations.push("preflight");
+      },
+    },
+    foregroundProcess: {
+      start: () => {
+        operations.push("spawn");
+        setTimeout(() => {
+          operations.push("exit");
+          resolveExit({ exitCode: 1, signal: null });
+        }, 50);
+        return {
+          exit,
+          terminate: () => {
+            operations.push("terminate");
+            return true;
+          },
+        };
+      },
+    },
+    healthProbe: {
+      waitForReady: async (endpoint) => {
+        operations.push("health");
+        return {
+          endpoint: String(endpoint),
+          attempts: 1,
+          elapsedMilliseconds: 0,
+        };
+      },
+    },
+    identityVerifier,
+  });
+
+  await assert.rejects(
+    server.run({
+      manifest: createManifest(),
+      installationDirectory: "/runtime",
+      modelPath: "/models/owned.gguf",
+      onReady: () => {
+        readyCalled = true;
+      },
+    }),
+    /identity verification failed/u,
+  );
+  assert.equal(readyCalled, false);
+  assert.deepEqual(operations, [
+    "lease",
+    "preflight",
+    "spawn",
+    "health",
+    "identity:http://127.0.0.1:8080/v1/models",
+    "terminate",
+    "exit",
+    "release",
+  ]);
+});
+
+test("preserves a launch failure when endpoint lease release also fails", async () => {
+  const launchError = new Error("preflight failed");
+  const server = new LlamaCppForegroundServer({
+    endpointLeaseProvider: {
+      acquire: async () => ({
+        release: async () => {
+          throw new Error("release failed");
+        },
+      }),
+    },
+    identityVerifier: noOpIdentityVerifier,
+    portAvailabilityProbe: {
+      assertAvailable: async () => {
+        throw launchError;
+      },
+    },
+  });
+
+  await assert.rejects(
+    server.run({
+      manifest: createManifest(),
+      installationDirectory: "/runtime",
+      modelPath: "/models/owned.gguf",
+    }),
+    (error: unknown) => error === launchError,
+  );
+});
+
+const noOpEndpointLeaseProvider = {
+  acquire: async () => ({ release: async () => undefined }),
+};
+
+const noOpIdentityVerifier = {
+  verify: async () => undefined,
+};
 
 function createManifest(): RuntimeInstallManifest {
   return {

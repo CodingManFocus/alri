@@ -4,6 +4,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { AlriError } from "../domain/errors.js";
 import type { RuntimeInstallManifest } from "../domain/installation.js";
 import type { CommandSpec } from "../domain/process.js";
+import { resolveAppPaths } from "../infrastructure/appPaths.js";
 import { TcpPortAvailabilityProbe } from "../infrastructure/http/healthProbe.js";
 import {
   HttpReadinessProbe,
@@ -11,12 +12,21 @@ import {
   type HttpReadinessProbeResult,
 } from "../infrastructure/http/readinessProbe.js";
 import {
+  PythonServerIdentityVerifier,
+  type PythonServerIdentityRequest,
+} from "../infrastructure/http/serverIdentityVerifier.js";
+import {
+  ManagedEndpointLeaseManager,
+  type ManagedEndpointLeaseProvider,
+} from "../infrastructure/managedEndpointLease.js";
+import {
   ForegroundProcess,
   type ForegroundProcessExit,
   type ForegroundProcessHandle,
 } from "../infrastructure/process/foregroundProcess.js";
 import {
   requireModel,
+  requireText,
   type PythonServerCommonOptions,
 } from "../runtime/python/pythonServerCommand.js";
 import type {
@@ -88,6 +98,10 @@ interface PythonRuntimeReadinessProbe {
   ): Promise<HttpReadinessProbeResult>;
 }
 
+interface PythonRuntimeIdentityVerifier {
+  verify(request: PythonServerIdentityRequest): Promise<void>;
+}
+
 export interface PythonRuntimePortAvailabilityProbe {
   assertAvailable(host: string, port: number): Promise<void>;
 }
@@ -95,6 +109,8 @@ export interface PythonRuntimePortAvailabilityProbe {
 export interface PythonRuntimeForegroundServerDependencies {
   readonly foregroundProcess?: ForegroundProcessStarter;
   readonly readinessProbe?: PythonRuntimeReadinessProbe;
+  readonly identityVerifier?: PythonRuntimeIdentityVerifier;
+  readonly endpointLeaseProvider?: ManagedEndpointLeaseProvider;
   readonly portAvailabilityProbe?: PythonRuntimePortAvailabilityProbe;
   readonly sglangCommandBuilder?: SglangServerCommandBuilder;
   readonly vllmCommandBuilder?: VllmServerCommandBuilder;
@@ -108,6 +124,8 @@ interface PythonRuntimeServerLaunch {
   readonly host: string;
   readonly port: number;
   readonly endpoint: string;
+  readonly expectedModelId: string;
+  readonly expectedModel: string;
 }
 
 interface AbortObservation {
@@ -138,6 +156,8 @@ const maximumTimerMilliseconds = 2_147_483_647;
 export class PythonRuntimeForegroundServer {
   private readonly foregroundProcess: ForegroundProcessStarter;
   private readonly readinessProbe: PythonRuntimeReadinessProbe;
+  private readonly identityVerifier: PythonRuntimeIdentityVerifier;
+  private readonly endpointLeaseProvider: ManagedEndpointLeaseProvider;
   private readonly portAvailabilityProbe: PythonRuntimePortAvailabilityProbe;
   private readonly sglangCommandBuilder: SglangServerCommandBuilder;
   private readonly vllmCommandBuilder: VllmServerCommandBuilder;
@@ -150,6 +170,11 @@ export class PythonRuntimeForegroundServer {
       dependencies.foregroundProcess ?? new ForegroundProcess();
     this.readinessProbe =
       dependencies.readinessProbe ?? new HttpReadinessProbe();
+    this.identityVerifier =
+      dependencies.identityVerifier ?? new PythonServerIdentityVerifier();
+    this.endpointLeaseProvider =
+      dependencies.endpointLeaseProvider ??
+      new ManagedEndpointLeaseManager(resolveAppPaths().stateDirectory);
     this.portAvailabilityProbe =
       dependencies.portAvailabilityProbe ?? new TcpPortAvailabilityProbe();
     this.sglangCommandBuilder =
@@ -165,17 +190,16 @@ export class PythonRuntimeForegroundServer {
     throwIfAborted(request.signal);
     const launch = this.createLaunch(request);
     const readinessOptions = createReadinessOptions(request);
-    await waitForOperationOrAbort(
-      this.portAvailabilityProbe.assertAvailable(launch.host, launch.port),
-      request.signal,
+    const lease = await this.endpointLeaseProvider.acquire(
+      launch.host,
+      launch.port,
     );
-    throwIfAborted(request.signal);
-
-    const child = this.foregroundProcess.start(launch.command);
-    const abortObservation = observeAbort(request.signal);
+    let child: ForegroundProcessHandle | undefined;
+    let abortObservation: AbortObservation | undefined;
     let terminationRequested = false;
+    let operationFailed = false;
     const terminateOwnedChild = (): void => {
-      if (terminationRequested) {
+      if (terminationRequested || child === undefined) {
         return;
       }
       terminationRequested = true;
@@ -184,11 +208,37 @@ export class PythonRuntimeForegroundServer {
 
     try {
       throwIfAborted(request.signal);
+      await waitForOperationOrAbort(
+        this.portAvailabilityProbe.assertAvailable(launch.host, launch.port),
+        request.signal,
+      );
+      throwIfAborted(request.signal);
+      child = this.foregroundProcess.start(launch.command);
+      abortObservation = observeAbort(request.signal);
+      throwIfAborted(request.signal);
       const ready = await waitForOperationOrObservedAbort(
         this.readinessProbe.waitForReady(launch.endpoint, {
           ...readinessOptions,
           ...(request.signal === undefined ? {} : { signal: request.signal }),
           earlyExit: child.exit,
+        }),
+        abortObservation,
+      );
+      await waitForOperationOrObservedAbort(
+        this.identityVerifier.verify({
+          runtime: launch.runtime,
+          healthEndpoint: launch.endpoint,
+          expectedModelId: launch.expectedModelId,
+          expectedModel: launch.expectedModel,
+          ...(request.signal === undefined ? {} : { signal: request.signal }),
+          ...(request.startupTimeoutMilliseconds === undefined
+            ? {}
+            : {
+                timeoutMilliseconds: Math.min(
+                  request.startupTimeoutMilliseconds,
+                  5_000,
+                ),
+              }),
         }),
         abortObservation,
       );
@@ -224,11 +274,19 @@ export class PythonRuntimeForegroundServer {
       }
       return processOutcome.exit;
     } catch (error) {
+      operationFailed = true;
       terminateOwnedChild();
-      void child.exit.catch(() => undefined);
+      await child?.exit.catch(() => undefined);
       throw error;
     } finally {
       abortObservation?.dispose();
+      try {
+        await lease.release();
+      } catch (error) {
+        if (!operationFailed) {
+          throw error;
+        }
+      }
     }
   }
 
@@ -298,6 +356,9 @@ export class PythonRuntimeForegroundServer {
       host,
       port,
       endpoint: createReadinessEndpoint(host, port),
+      expectedModelId:
+        commonOptions.servedModelName ?? commonOptions.model,
+      expectedModel: commonOptions.model,
     };
   }
 }
@@ -305,6 +366,7 @@ export class PythonRuntimeForegroundServer {
 function createCommonServerOptions(
   request: PythonRuntimeForegroundServerRequest,
 ): PythonServerCommonOptions & { readonly host: string; readonly port: number } {
+  const servedModelName = normalizeServedModelName(request);
   return {
     model: requireModel(request.model),
     host: request.host ?? defaultHost,
@@ -315,9 +377,7 @@ function createCommonServerOptions(
     ...(request.tensorParallelSize === undefined
       ? {}
       : { tensorParallelSize: request.tensorParallelSize }),
-    ...(request.servedModelName === undefined
-      ? {}
-      : { servedModelName: request.servedModelName }),
+    ...(servedModelName === undefined ? {} : { servedModelName }),
     ...(request.trustRemoteCode === undefined
       ? {}
       : { trustRemoteCode: request.trustRemoteCode }),
@@ -334,6 +394,25 @@ function createCommonServerOptions(
       ? {}
       : { environment: request.environment }),
   };
+}
+
+function normalizeServedModelName(
+  request: PythonRuntimeForegroundServerRequest,
+): string | undefined {
+  if (request.servedModelName === undefined) {
+    return undefined;
+  }
+  const servedModelName = requireText(
+    request.servedModelName,
+    "servedModelName",
+  );
+  if (request.runtime === "sglang" && servedModelName.includes(":")) {
+    throw new AlriError(
+      "Invalid server option: SGLang servedModelName cannot contain a colon.",
+      { code: "invalidArguments" },
+    );
+  }
+  return servedModelName;
 }
 
 function createReadinessOptions(

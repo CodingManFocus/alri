@@ -1,5 +1,6 @@
 import { AlriError } from "../domain/errors.js";
 import type { CommandSpec } from "../domain/process.js";
+import { resolveAppPaths } from "../infrastructure/appPaths.js";
 import {
   createHealthProbeUrl,
   HealthProbe,
@@ -7,6 +8,14 @@ import {
   type HealthProbeOptions,
   type HealthProbeResult,
 } from "../infrastructure/http/healthProbe.js";
+import {
+  LlamaCppServerIdentityVerifier,
+  type LlamaCppServerIdentityRequest,
+} from "../infrastructure/http/serverIdentityVerifier.js";
+import {
+  ManagedEndpointLeaseManager,
+  type ManagedEndpointLeaseProvider,
+} from "../infrastructure/managedEndpointLease.js";
 import {
   ForegroundProcess,
   type ForegroundProcessExit,
@@ -42,6 +51,10 @@ interface ServerHealthProbe {
   ): Promise<HealthProbeResult>;
 }
 
+interface LlamaCppIdentityVerifier {
+  verify(request: LlamaCppServerIdentityRequest): Promise<void>;
+}
+
 export interface ServerPortAvailabilityProbe {
   assertAvailable(host: string, port: number): Promise<void>;
 }
@@ -49,6 +62,8 @@ export interface ServerPortAvailabilityProbe {
 export interface LlamaCppForegroundServerDependencies {
   readonly foregroundProcess?: ForegroundProcessStarter;
   readonly healthProbe?: ServerHealthProbe;
+  readonly identityVerifier?: LlamaCppIdentityVerifier;
+  readonly endpointLeaseProvider?: ManagedEndpointLeaseProvider;
   readonly portAvailabilityProbe?: ServerPortAvailabilityProbe;
   readonly afterReady?: () => Promise<void>;
 }
@@ -56,6 +71,8 @@ export interface LlamaCppForegroundServerDependencies {
 export class LlamaCppForegroundServer {
   private readonly foregroundProcess: ForegroundProcessStarter;
   private readonly healthProbe: ServerHealthProbe;
+  private readonly identityVerifier: LlamaCppIdentityVerifier;
+  private readonly endpointLeaseProvider: ManagedEndpointLeaseProvider;
   private readonly portAvailabilityProbe: ServerPortAvailabilityProbe;
   private readonly afterReady: () => Promise<void>;
 
@@ -65,6 +82,11 @@ export class LlamaCppForegroundServer {
     this.foregroundProcess =
       dependencies.foregroundProcess ?? new ForegroundProcess();
     this.healthProbe = dependencies.healthProbe ?? new HealthProbe();
+    this.identityVerifier =
+      dependencies.identityVerifier ?? new LlamaCppServerIdentityVerifier();
+    this.endpointLeaseProvider =
+      dependencies.endpointLeaseProvider ??
+      new ManagedEndpointLeaseManager(resolveAppPaths().stateDirectory);
     this.portAvailabilityProbe =
       dependencies.portAvailabilityProbe ?? new TcpPortAvailabilityProbe();
     this.afterReady = dependencies.afterReady ?? waitForNextTurn;
@@ -74,11 +96,20 @@ export class LlamaCppForegroundServer {
     request: LlamaCppForegroundServerRequest,
   ): Promise<ForegroundProcessExit> {
     const launch = createLlamaCppServerLaunch(request);
-    await this.portAvailabilityProbe.assertAvailable(launch.host, launch.port);
-    const child = this.foregroundProcess.start(launch.command);
-    const endpoint = createHealthProbeUrl(launch.host, launch.port);
+    throwIfAborted(request.signal);
+    const lease = await this.endpointLeaseProvider.acquire(
+      launch.host,
+      launch.port,
+    );
+    let child: ForegroundProcessHandle | undefined;
+    let operationFailed = false;
 
     try {
+      throwIfAborted(request.signal);
+      await this.portAvailabilityProbe.assertAvailable(launch.host, launch.port);
+      throwIfAborted(request.signal);
+      child = this.foregroundProcess.start(launch.command);
+      const endpoint = createHealthProbeUrl(launch.host, launch.port);
       const ready = await this.healthProbe.waitForReady(endpoint, {
         ...(request.startupTimeoutMilliseconds === undefined
           ? {}
@@ -88,6 +119,23 @@ export class LlamaCppForegroundServer {
           : { intervalMilliseconds: request.healthIntervalMilliseconds }),
         ...(request.signal === undefined ? {} : { signal: request.signal }),
         earlyExit: child.exit,
+      });
+      await this.identityVerifier.verify({
+        healthEndpoint: endpoint,
+        expectedModelPath: launch.modelPath,
+        expectedAlias: launch.alias,
+        ...(launch.apiKeyFile === undefined
+          ? {}
+          : { apiKeyFile: launch.apiKeyFile }),
+        ...(request.signal === undefined ? {} : { signal: request.signal }),
+        ...(request.startupTimeoutMilliseconds === undefined
+          ? {}
+          : {
+              timeoutMilliseconds: Math.min(
+                request.startupTimeoutMilliseconds,
+                5_000,
+              ),
+            }),
       });
       const earlyExit = await observeEarlyExit(child.exit, this.afterReady);
       if (earlyExit !== undefined) {
@@ -101,10 +149,27 @@ export class LlamaCppForegroundServer {
       });
       return await child.exit;
     } catch (error) {
-      child.terminate("SIGTERM");
-      void child.exit.catch(() => undefined);
+      operationFailed = true;
+      if (child !== undefined) {
+        child.terminate("SIGTERM");
+        await child.exit.catch(() => undefined);
+      }
       throw error;
+    } finally {
+      try {
+        await lease.release();
+      } catch (error) {
+        if (!operationFailed) {
+          throw error;
+        }
+      }
     }
+  }
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) {
+    throw signal.reason ?? new Error("llama.cpp server operation was cancelled.");
   }
 }
 
