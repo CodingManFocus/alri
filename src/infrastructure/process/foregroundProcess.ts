@@ -2,6 +2,10 @@ import { spawn } from "node:child_process";
 
 import { AlriError } from "../../domain/errors.js";
 import type { CommandSpec } from "../../domain/process.js";
+import {
+  ProcessTreeTerminator,
+  type ProcessTreeChild,
+} from "./processTreeTerminator.js";
 
 export interface ForegroundProcessExit {
   readonly exitCode: number | null;
@@ -13,7 +17,7 @@ export interface ForegroundProcessHandle {
   terminate(signal?: NodeJS.Signals): boolean;
 }
 
-export interface ForegroundChildProcess {
+export interface ForegroundChildProcess extends ProcessTreeChild {
   once(event: "error", listener: (error: Error) => void): this;
   once(
     event: "exit",
@@ -22,7 +26,6 @@ export interface ForegroundChildProcess {
       signal: NodeJS.Signals | null,
     ) => void,
   ): this;
-  kill(signal?: NodeJS.Signals): boolean;
 }
 
 export interface ForegroundSpawnOptions {
@@ -49,6 +52,11 @@ export interface ForegroundProcessDependencies {
   readonly spawnProcess?: ForegroundSpawn;
   readonly signalSource?: ProcessSignalSource;
   readonly environment?: NodeJS.ProcessEnv;
+  readonly processTreeTerminator?: Pick<
+    ProcessTreeTerminator,
+    "terminate" | "isRunning"
+  >;
+  readonly terminationGraceMilliseconds?: number;
 }
 
 const forwardedSignals = ["SIGINT", "SIGTERM"] as const;
@@ -57,11 +65,21 @@ export class ForegroundProcess {
   private readonly spawnProcess: ForegroundSpawn;
   private readonly signalSource: ProcessSignalSource;
   private readonly environment: NodeJS.ProcessEnv;
+  private readonly processTreeTerminator: Pick<
+    ProcessTreeTerminator,
+    "terminate" | "isRunning"
+  >;
+  private readonly terminationGraceMilliseconds: number;
 
   public constructor(dependencies: ForegroundProcessDependencies = {}) {
     this.spawnProcess = dependencies.spawnProcess ?? defaultSpawn;
     this.signalSource = dependencies.signalSource ?? process;
     this.environment = dependencies.environment ?? process.env;
+    this.processTreeTerminator =
+      dependencies.processTreeTerminator ?? new ProcessTreeTerminator();
+    this.terminationGraceMilliseconds =
+      dependencies.terminationGraceMilliseconds ?? 5_000;
+    validateTerminationGrace(this.terminationGraceMilliseconds);
   }
 
   public start(command: CommandSpec): ForegroundProcessHandle {
@@ -91,6 +109,7 @@ export class ForegroundProcess {
     let completed = false;
     let terminationRequested = false;
     let forceKillRequested = false;
+    let forceKillTimeout: ReturnType<typeof setTimeout> | undefined;
     let resolveExit: (result: ForegroundProcessExit) => void = () => undefined;
     let rejectExit: (error: unknown) => void = () => undefined;
     const exit = new Promise<ForegroundProcessExit>((resolvePromise, rejectPromise) => {
@@ -105,6 +124,25 @@ export class ForegroundProcess {
       }
       signalListeners.clear();
     };
+    const requestForceKill = (): boolean => {
+      if (forceKillRequested) {
+        return false;
+      }
+      forceKillRequested = true;
+      if (forceKillTimeout !== undefined) {
+        clearTimeout(forceKillTimeout);
+        forceKillTimeout = undefined;
+      }
+      return this.processTreeTerminator.terminate(child, "SIGKILL");
+    };
+    const scheduleForceKill = (): void => {
+      forceKillTimeout = setTimeout(() => {
+        forceKillTimeout = undefined;
+        if (this.processTreeTerminator.isRunning(child)) {
+          requestForceKill();
+        }
+      }, this.terminationGraceMilliseconds);
+    };
     const terminate = (signal: NodeJS.Signals = "SIGTERM"): boolean => {
       if (completed) {
         return false;
@@ -113,15 +151,16 @@ export class ForegroundProcess {
         if (signal !== "SIGKILL" || forceKillRequested) {
           return false;
         }
-        forceKillRequested = true;
+        return requestForceKill();
       } else {
         terminationRequested = true;
       }
-      try {
-        return child.kill(signal);
-      } catch {
-        return false;
+      if (signal === "SIGKILL") {
+        return requestForceKill();
       }
+      const terminated = this.processTreeTerminator.terminate(child, signal);
+      scheduleForceKill();
+      return terminated;
     };
 
     child.once("error", (error) => {
@@ -130,6 +169,13 @@ export class ForegroundProcess {
       }
       completed = true;
       removeSignalListeners();
+      if (
+        forceKillTimeout !== undefined &&
+        !this.processTreeTerminator.isRunning(child)
+      ) {
+        clearTimeout(forceKillTimeout);
+        forceKillTimeout = undefined;
+      }
       rejectExit(startError(command.executablePath, error));
     });
     child.once("exit", (exitCode, signal) => {
@@ -138,6 +184,13 @@ export class ForegroundProcess {
       }
       completed = true;
       removeSignalListeners();
+      if (
+        forceKillTimeout !== undefined &&
+        !this.processTreeTerminator.isRunning(child)
+      ) {
+        clearTimeout(forceKillTimeout);
+        forceKillTimeout = undefined;
+      }
       resolveExit({ exitCode, signal });
     });
 
@@ -154,6 +207,18 @@ export class ForegroundProcess {
     }
 
     return { exit, terminate };
+  }
+}
+
+function validateTerminationGrace(terminationGraceMilliseconds: number): void {
+  if (
+    !Number.isSafeInteger(terminationGraceMilliseconds) ||
+    terminationGraceMilliseconds < 0
+  ) {
+    throw new AlriError(
+      "terminationGraceMilliseconds must be a non-negative integer.",
+      { code: "invalidArguments" },
+    );
   }
 }
 

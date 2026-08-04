@@ -2,6 +2,10 @@ import { spawn } from "node:child_process";
 
 import { AlriError } from "../../domain/errors.js";
 import type { CommandResult, CommandSpec } from "../../domain/process.js";
+import {
+  createsProcessGroup,
+  ProcessTreeTerminator,
+} from "./processTreeTerminator.js";
 
 export interface CommandRunOptions {
   readonly signal?: AbortSignal;
@@ -11,6 +15,8 @@ export interface CommandRunOptions {
 }
 
 export class CommandRunner {
+  private readonly processTreeTerminator = new ProcessTreeTerminator();
+
   public async run(
     command: CommandSpec,
     options: CommandRunOptions = {},
@@ -33,6 +39,8 @@ export class CommandRunner {
       let stderr: Buffer<ArrayBufferLike> = Buffer.alloc(0);
       let finished = false;
       let timedOut = false;
+      let cancellationRequested = false;
+      let cancellationReason: unknown;
       let terminationRequested = false;
       let forceKillTimeout: ReturnType<typeof setTimeout> | undefined;
 
@@ -41,6 +49,7 @@ export class CommandRunner {
         env: command.environment
           ? { ...process.env, ...command.environment }
           : process.env,
+        detached: createsProcessGroup(process.platform),
         shell: false,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
@@ -51,21 +60,13 @@ export class CommandRunner {
           return;
         }
         terminationRequested = true;
-        try {
-          child.kill("SIGTERM");
-        } catch {
-          // The close/error event remains the source of the command result.
-        }
+        this.processTreeTerminator.terminate(child, "SIGTERM");
         forceKillTimeout = setTimeout(() => {
-          if (!finished) {
-            try {
-              child.kill("SIGKILL");
-            } catch {
-              // The child may have exited between the check and kill call.
-            }
+          forceKillTimeout = undefined;
+          if (this.processTreeTerminator.isRunning(child)) {
+            this.processTreeTerminator.terminate(child, "SIGKILL");
           }
         }, terminationGraceMilliseconds);
-        forceKillTimeout.unref();
       };
       const timeout = setTimeout(() => {
         timedOut = true;
@@ -74,9 +75,15 @@ export class CommandRunner {
       timeout.unref();
 
       const abort = (): void => {
+        cancellationRequested = true;
+        cancellationReason =
+          options.signal?.reason ?? new Error("Command was cancelled.");
         requestTermination();
       };
       options.signal?.addEventListener("abort", abort, { once: true });
+      if (options.signal?.aborted) {
+        abort();
+      }
 
       child.stdout.on("data", (chunk: Buffer) => {
         stdout = appendBounded(stdout, chunk, maxOutputBytes);
@@ -91,10 +98,18 @@ export class CommandRunner {
         }
         finished = true;
         clearTimeout(timeout);
-        if (forceKillTimeout !== undefined) {
+        if (
+          forceKillTimeout !== undefined &&
+          (!terminationRequested ||
+            !this.processTreeTerminator.isRunning(child))
+        ) {
           clearTimeout(forceKillTimeout);
         }
         options.signal?.removeEventListener("abort", abort);
+        if (cancellationRequested) {
+          reject(cancellationReason);
+          return;
+        }
         reject(
           new AlriError(`Unable to start ${command.executablePath}: ${error.message}`, {
             code: "runtimeInstallFailed",
@@ -109,13 +124,17 @@ export class CommandRunner {
         }
         finished = true;
         clearTimeout(timeout);
-        if (forceKillTimeout !== undefined) {
+        if (
+          forceKillTimeout !== undefined &&
+          (!terminationRequested ||
+            !this.processTreeTerminator.isRunning(child))
+        ) {
           clearTimeout(forceKillTimeout);
         }
         options.signal?.removeEventListener("abort", abort);
 
-        if (options.signal?.aborted) {
-          reject(options.signal.reason ?? new Error("Command was cancelled."));
+        if (cancellationRequested) {
+          reject(cancellationReason);
           return;
         }
 

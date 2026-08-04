@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { CommandRunner } from "../src/infrastructure/process/commandRunner.js";
+import {
+  createDescendantProcessFixture,
+  waitForProcessToStop,
+} from "./processTreeTestSupport.js";
 
 test("runs commands without a shell and captures output", async () => {
   const runner = new CommandRunner();
@@ -66,3 +70,55 @@ test("does not spawn when cancellation already happened", async () => {
     /cancelled before start/u,
   );
 });
+
+test(
+  "force-kills the whole POSIX process group after a timeout",
+  { skip: process.platform === "win32" },
+  async () => {
+    const fixture = await createDescendantProcessFixture();
+    try {
+      const runner = new CommandRunner();
+      const rejection = assert.rejects(
+        runner.run(fixture.command, {
+          terminationGraceMilliseconds: 50,
+          timeoutMilliseconds: 500,
+        }),
+        /timed out/u,
+      );
+      const { descendantProcessId } = await fixture.readProcessIds();
+
+      await rejection;
+      await waitForProcessToStop(descendantProcessId);
+    } finally {
+      await fixture.dispose();
+    }
+  },
+);
+
+test(
+  "preserves an abort reason and terminates the whole POSIX process group",
+  { skip: process.platform === "win32" },
+  async () => {
+    const fixture = await createDescendantProcessFixture();
+    try {
+      const runner = new CommandRunner();
+      const controller = new AbortController();
+      const cancellationReason = new Error("caller cancellation reason");
+      const result = runner.run(fixture.command, {
+        signal: controller.signal,
+        terminationGraceMilliseconds: 50,
+        timeoutMilliseconds: 10_000,
+      });
+      const { descendantProcessId } = await fixture.readProcessIds();
+
+      controller.abort(cancellationReason);
+      await assert.rejects(result, (error: unknown) => {
+        assert.equal(error, cancellationReason);
+        return true;
+      });
+      await waitForProcessToStop(descendantProcessId);
+    } finally {
+      await fixture.dispose();
+    }
+  },
+);

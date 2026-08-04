@@ -12,6 +12,10 @@ import {
   type ForegroundSpawnOptions,
   type ProcessSignalSource,
 } from "../src/infrastructure/process/foregroundProcess.js";
+import {
+  createDescendantProcessFixture,
+  waitForProcessToStop,
+} from "./processTreeTestSupport.js";
 
 test("spawns without a shell, inherits foreground stdio, and returns child exit", async () => {
   const childEvents = new EventEmitter();
@@ -194,6 +198,30 @@ test("does not spawn when the requested port is unavailable", async () => {
   );
   assert.equal(spawnCount, 0);
 });
+
+test(
+  "escalates termination for the whole POSIX foreground process group",
+  { skip: process.platform === "win32" },
+  async () => {
+    const fixture = await createDescendantProcessFixture();
+    try {
+      const foreground = new ForegroundProcess({
+        terminationGraceMilliseconds: 50,
+      });
+      const handle = foreground.start(fixture.command);
+      const { descendantProcessId } = await fixture.readProcessIds();
+
+      assert.equal(handle.terminate("SIGTERM"), true);
+      assert.deepEqual(await handle.exit, {
+        exitCode: null,
+        signal: "SIGKILL",
+      });
+      await waitForProcessToStop(descendantProcessId);
+    } finally {
+      await fixture.dispose();
+    }
+  },
+);
 
 function createManifest(): RuntimeInstallManifest {
   return {
