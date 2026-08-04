@@ -41,6 +41,10 @@ import type {
   LlamaCppReleaseAsset,
 } from "./llamaCppTypes.js";
 
+interface VerifiedLlamaCppReleaseAsset extends LlamaCppReleaseAsset {
+  readonly digest: string;
+}
+
 export interface LlamaCppInstallRequest {
   readonly version?: string;
   readonly backend?: RuntimeBackend;
@@ -156,6 +160,7 @@ export class LlamaCppInstaller {
       request,
     );
     const artifactResolution = this.resolveArtifacts(release, artifactTarget);
+    const assets = requireVerifiedReleaseAssets(release, artifactResolution);
     const variant = resolveArtifactVariant(artifactTarget, artifactResolution);
     const installTarget: RuntimeInstallTarget = {
       runtime: "llama.cpp",
@@ -204,10 +209,6 @@ export class LlamaCppInstaller {
       await mkdir(downloadsDirectory, { recursive: true });
 
       try {
-        const assets = [
-          artifactResolution.primaryArtifact,
-          ...artifactResolution.sidecarArtifacts,
-        ];
         const installedAssets: InstalledAsset[] = [];
         for (const asset of assets) {
           throwIfAborted(request.signal);
@@ -271,17 +272,17 @@ export class LlamaCppInstaller {
   }
 
   private async downloadAndExtract(
-    asset: LlamaCppReleaseAsset,
+    asset: VerifiedLlamaCppReleaseAsset,
     archivePath: string,
     filesDirectory: string,
     onProgress: ProgressReporter,
     signal: AbortSignal | undefined,
   ): Promise<InstalledAsset> {
     onProgress({ stage: "download", message: `Downloading ${asset.name}.` });
-    const expectedSha256 = asset.digest?.replace(/^sha256:/u, "");
+    const expectedSha256 = asset.digest.slice("sha256:".length);
     const downloadOptions: DownloadFileOptions = {
       expectedSize: asset.size,
-      ...(expectedSha256 === undefined ? {} : { expectedSha256 }),
+      expectedSha256,
       ...(signal === undefined ? {} : { signal }),
       onProgress: (progress) => {
         onProgress({
@@ -307,8 +308,7 @@ export class LlamaCppInstaller {
       sourceUrl: asset.url,
       byteLength: result.size,
       sha256: result.sha256,
-      integrityTrust:
-        expectedSha256 === undefined ? "recordedOnly" : "upstreamVerified",
+      integrityTrust: "upstreamVerified",
     };
   }
 
@@ -344,6 +344,31 @@ export class LlamaCppInstaller {
     );
   }
 
+}
+
+function requireVerifiedReleaseAssets(
+  release: LlamaCppRelease,
+  resolution: LlamaCppArtifactResolution,
+): readonly VerifiedLlamaCppReleaseAsset[] {
+  const assets = [
+    resolution.primaryArtifact,
+    ...resolution.sidecarArtifacts,
+  ];
+  return assets.map((asset) => {
+    if (
+      typeof asset.digest !== "string" ||
+      !/^sha256:[a-fA-F0-9]{64}$/u.test(asset.digest)
+    ) {
+      throw new AlriError(
+        `Refusing llama.cpp release ${release.tag} asset ${asset.name}: the selected GitHub asset does not have a valid SHA-256 digest.`,
+        {
+          code: "integrityMismatch",
+          hint: "Use an official release that publishes SHA-256 digests for every selected asset, or install llama.cpp from source.",
+        },
+      );
+    }
+    return { ...asset, digest: asset.digest };
+  });
 }
 
 function createArtifactTarget(

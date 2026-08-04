@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { AlriError } from "../src/domain/errors.js";
 import { resolveAppPaths } from "../src/infrastructure/appPaths.js";
 import { RuntimeInstallationStore } from "../src/infrastructure/runtimeInstallationStore.js";
 import { LlamaCppInstaller } from "../src/runtime/llamaCpp/llamaCppInstaller.js";
@@ -21,7 +22,7 @@ const release: LlamaCppRelease = {
       name: "llama-b10000-bin-macos-arm64.tar.gz",
       url: "https://example.com/llama.tar.gz",
       size: 7,
-      digest: null,
+      digest: `sha256:${"c".repeat(64)}`,
     },
   ],
 };
@@ -78,12 +79,57 @@ test("installs, verifies, records, and selects llama.cpp atomically", async () =
     installed.manifest.executables.server,
     "files/build/bin/llama-server",
   );
-  assert.equal(installed.manifest.assets[0]?.integrityTrust, "recordedOnly");
+  assert.equal(installed.manifest.assets[0]?.integrityTrust, "upstreamVerified");
   assert.equal((await store.getSelected("llama.cpp"))?.directory, installed.directory);
 
   const repeated = await installer.install();
   assert.equal(repeated.directory, installed.directory);
   assert.equal(downloadCount, 1);
+});
+
+test("rejects a selected asset without an official digest before staging or download", async () => {
+  const rootDirectory = await mkdtemp(join(tmpdir(), "alri-installer-digest-"));
+  const paths = resolveAppPaths({ environment: { ALRI_HOME: rootDirectory } });
+  let createIdCount = 0;
+  let downloadCount = 0;
+  const installer = new LlamaCppInstaller({
+    paths,
+    platform: "darwin",
+    architecture: "arm64",
+    createId: () => {
+      createIdCount += 1;
+      return "operation";
+    },
+    releaseSource: {
+      getRelease: async () => ({
+        ...release,
+        assets: release.assets.map((asset) => ({ ...asset, digest: null })),
+      }),
+    },
+    downloader: {
+      downloadFile: async () => {
+        downloadCount += 1;
+        throw new Error("download should not be called");
+      },
+    },
+    extractArchive: async () => {
+      assert.fail("extraction should not be called");
+    },
+    commandExecutor: {
+      run: async () => {
+        assert.fail("verification should not be called");
+      },
+    },
+  });
+
+  await assert.rejects(installer.install(), (error: unknown) => {
+    assert.ok(error instanceof AlriError);
+    assert.equal(error.code, "integrityMismatch");
+    assert.match(error.message, /does not have a valid SHA-256 digest/u);
+    return true;
+  });
+  assert.equal(createIdCount, 0);
+  assert.equal(downloadCount, 0);
 });
 
 test("restores the previous prebuilt install when selection fails", async () => {
