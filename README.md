@@ -218,21 +218,27 @@ artifact.
 
 ## GGUF model management
 
-ALRI accepts local GGUF paths, HTTP(S) URLs, explicit Hugging Face file
-references, and registered model names:
+ALRI accepts local GGUF paths, HTTP(S) URLs, compact Hugging Face repository and
+quantization references, explicit Hugging Face file references, and registered
+model names:
 
 ```bash
 alri models resolve ./models/model.gguf
 alri models resolve https://example.invalid/model.gguf --sha256 <digest>
+alri models resolve 'unsloth/Qwen3.5-4B-GGUF@Q8_0'
 alri models resolve 'hf://owner/repository/model.gguf?revision=main'
 
 alri models add tiny ./models/tiny.gguf
 alri models add managed ./models/model.gguf --copy --sha256 <digest>
+alri models add qwen35 'unsloth/Qwen3.5-4B-GGUF@Q8_0'
 alri models list
 ```
 
-Managed blobs are content-addressed by SHA-256. Hugging Face downloads use LFS
-digest and size metadata when it is available. ALRI validates the GGUF fixed
+The compact `owner/repository@quantization` form finds the unique GGUF whose
+filename ends in that quantization (case-insensitively). Use an explicit `hf://`
+reference when a repository has multiple matching files. Managed blobs are
+content-addressed by SHA-256. Hugging Face downloads use LFS digest and size
+metadata when it is available. ALRI validates the GGUF fixed
 header and basic structural bounds before registering or serving a file.
 
 Serve a GGUF with the selected llama.cpp installation:

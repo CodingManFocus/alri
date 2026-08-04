@@ -86,7 +86,7 @@ export class ModelCliCommand {
     const reference = requirePositional(
       arguments_,
       3,
-      "A local path, HTTP(S) URL, or hf:// reference is required.",
+      "A local path, HTTP(S) URL, Hugging Face shortcut, or hf:// reference is required.",
     );
     const record = await withProcessCancellation(async (signal) =>
       this.modelService.register({
@@ -124,7 +124,7 @@ export class ModelCliCommand {
     const reference = requirePositional(
       arguments_,
       2,
-      "A model name, local path, HTTP(S) URL, or hf:// reference is required.",
+      "A model name, local path, HTTP(S) URL, Hugging Face shortcut, or hf:// reference is required.",
     );
     const resolved = await withProcessCancellation(async (signal) =>
       this.modelService.resolve(reference, {
