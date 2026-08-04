@@ -29,3 +29,40 @@ test("rejects commands that exceed their timeout", async () => {
     /timed out/u,
   );
 });
+
+test("force-kills a command that ignores graceful timeout termination", async () => {
+  const runner = new CommandRunner();
+  const startedAt = Date.now();
+
+  await assert.rejects(
+    runner.run(
+      {
+        executablePath: process.execPath,
+        arguments: [
+          "-e",
+          "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)",
+        ],
+      },
+      { timeoutMilliseconds: 25, terminationGraceMilliseconds: 25 },
+    ),
+    /timed out/u,
+  );
+  assert.ok(Date.now() - startedAt < 2_000);
+});
+
+test("does not spawn when cancellation already happened", async () => {
+  const runner = new CommandRunner();
+  const controller = new AbortController();
+  controller.abort(new Error("cancelled before start"));
+
+  await assert.rejects(
+    runner.run(
+      {
+        executablePath: process.execPath,
+        arguments: ["-e", "process.exit(99)"],
+      },
+      { signal: controller.signal },
+    ),
+    /cancelled before start/u,
+  );
+});
