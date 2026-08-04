@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
+import { EventEmitter, getEventListeners } from "node:events";
 import test from "node:test";
 
 import type { RuntimeInstallManifest } from "../src/domain/installation.js";
@@ -10,6 +10,7 @@ import {
   ForegroundProcess,
   type ForegroundChildProcess,
   type ForegroundProcessExit,
+  type ForegroundProcessHandle,
   type ForegroundSpawnOptions,
   type ProcessSignalSource,
 } from "../src/infrastructure/process/foregroundProcess.js";
@@ -76,6 +77,7 @@ test("spawns without a shell, inherits foreground stdio, and returns child exit"
 
 test("preflights the port, reports readiness, then returns the server exit", async () => {
   const operations: string[] = [];
+  const controller = new AbortController();
   let resolveExit: (result: ForegroundProcessExit) => void = () => undefined;
   const exit = new Promise<ForegroundProcessExit>((resolvePromise) => {
     resolveExit = resolvePromise;
@@ -114,6 +116,7 @@ test("preflights the port, reports readiness, then returns the server exit", asy
     manifest: createManifest(),
     installationDirectory: "/runtime",
     modelPath: "/models/tiny.gguf",
+    signal: controller.signal,
     onReady: (ready) => {
       readyAlias = ready.alias;
       operations.push("ready");
@@ -130,7 +133,163 @@ test("preflights the port, reports readiness, then returns the server exit", asy
   ]);
   assert.equal(readyAlias, "tiny");
   assert.equal(healthOptions?.earlyExit, exit);
+  assert.equal(healthOptions?.signal, controller.signal);
   assert.deepEqual(result, { exitCode: 4, signal: null });
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+});
+
+test("cancels before readiness, awaits the owned child, and preserves the abort reason", async () => {
+  const controller = new AbortController();
+  const expectedReason = new Error("cancel before readiness");
+  const child = createControlledChild();
+  let notifyProbeStarted: () => void = () => undefined;
+  const probeStarted = new Promise<void>((resolvePromise) => {
+    notifyProbeStarted = resolvePromise;
+  });
+  const server = new LlamaCppForegroundServer({
+    endpointLeaseProvider: noOpEndpointLeaseProvider,
+    identityVerifier: noOpIdentityVerifier,
+    portAvailabilityProbe: { assertAvailable: async () => undefined },
+    foregroundProcess: { start: () => child.handle },
+    healthProbe: {
+      waitForReady: async () => {
+        notifyProbeStarted();
+        return new Promise<never>(() => undefined);
+      },
+    },
+  });
+
+  const result = server.run({
+    manifest: createManifest(),
+    installationDirectory: "/runtime",
+    modelPath: "/models/tiny.gguf",
+    signal: controller.signal,
+  });
+  await probeStarted;
+  assert.equal(getEventListeners(controller.signal, "abort").length, 1);
+  controller.abort(expectedReason);
+
+  await assert.rejects(result, (error: unknown) => error === expectedReason);
+  assert.deepEqual(child.terminationSignals, ["SIGTERM"]);
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+});
+
+test("gives cancellation precedence at the readiness boundary", async () => {
+  const controller = new AbortController();
+  const expectedReason = new Error("cancel at readiness boundary");
+  const child = createControlledChild();
+  let readyCalled = false;
+  const server = new LlamaCppForegroundServer({
+    endpointLeaseProvider: noOpEndpointLeaseProvider,
+    identityVerifier: noOpIdentityVerifier,
+    portAvailabilityProbe: { assertAvailable: async () => undefined },
+    foregroundProcess: { start: () => child.handle },
+    healthProbe: { waitForReady: readyImmediately },
+    afterReady: async () => {
+      controller.abort(expectedReason);
+    },
+  });
+
+  await assert.rejects(
+    server.run({
+      manifest: createManifest(),
+      installationDirectory: "/runtime",
+      modelPath: "/models/tiny.gguf",
+      signal: controller.signal,
+      onReady: () => {
+        readyCalled = true;
+      },
+    }),
+    (error: unknown) => error === expectedReason,
+  );
+  assert.equal(readyCalled, false);
+  assert.deepEqual(child.terminationSignals, ["SIGTERM"]);
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+});
+
+test("cancels after readiness and waits for process-tree termination", async () => {
+  const controller = new AbortController();
+  const expectedReason = new Error("cancel after readiness");
+  let notifyTerminationRequested: () => void = () => undefined;
+  const terminationRequested = new Promise<void>((resolvePromise) => {
+    notifyTerminationRequested = resolvePromise;
+  });
+  const child = createControlledChild({
+    resolveOnTerminate: false,
+    onTerminate: notifyTerminationRequested,
+  });
+  let notifyReady: () => void = () => undefined;
+  const readyCalled = new Promise<void>((resolvePromise) => {
+    notifyReady = resolvePromise;
+  });
+  const server = new LlamaCppForegroundServer({
+    endpointLeaseProvider: noOpEndpointLeaseProvider,
+    identityVerifier: noOpIdentityVerifier,
+    portAvailabilityProbe: { assertAvailable: async () => undefined },
+    foregroundProcess: { start: () => child.handle },
+    healthProbe: { waitForReady: readyImmediately },
+    afterReady: async () => undefined,
+  });
+
+  const result = server.run({
+    manifest: createManifest(),
+    installationDirectory: "/runtime",
+    modelPath: "/models/tiny.gguf",
+    signal: controller.signal,
+    onReady: notifyReady,
+  });
+  const outcome = result.then(
+    (value) => ({ kind: "fulfilled", value }) as const,
+    (error: unknown) => ({ kind: "rejected", error }) as const,
+  );
+  await readyCalled;
+  assert.equal(getEventListeners(controller.signal, "abort").length, 1);
+  controller.abort(expectedReason);
+  await terminationRequested;
+
+  assert.deepEqual(child.terminationSignals, ["SIGTERM"]);
+  assert.equal(
+    await Promise.race([outcome.then(() => true), Promise.resolve(false)]),
+    false,
+  );
+  child.resolveExit({ exitCode: null, signal: "SIGTERM" });
+  const settled = await outcome;
+  assert.equal(settled.kind, "rejected");
+  if (settled.kind === "rejected") {
+    assert.equal(settled.error, expectedReason);
+  }
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+});
+
+test("preserves cancellation when the child has already exited", async () => {
+  const controller = new AbortController();
+  const expectedReason = new Error("cancel after child exit");
+  const child = createControlledChild();
+  const server = new LlamaCppForegroundServer({
+    endpointLeaseProvider: noOpEndpointLeaseProvider,
+    identityVerifier: noOpIdentityVerifier,
+    portAvailabilityProbe: { assertAvailable: async () => undefined },
+    foregroundProcess: { start: () => child.handle },
+    healthProbe: { waitForReady: readyImmediately },
+    afterReady: async () => undefined,
+  });
+
+  await assert.rejects(
+    server.run({
+      manifest: createManifest(),
+      installationDirectory: "/runtime",
+      modelPath: "/models/tiny.gguf",
+      signal: controller.signal,
+      onReady: () => {
+        child.resolveExit({ exitCode: 0, signal: null });
+        controller.abort(expectedReason);
+      },
+    }),
+    (error: unknown) => error === expectedReason,
+  );
+  assert.equal(child.terminationAttemptCount, 1);
+  assert.deepEqual(child.terminationSignals, []);
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
 });
 
 test("does not announce a pre-existing server when the owned child exits", async () => {
@@ -359,6 +518,67 @@ const noOpEndpointLeaseProvider = {
 const noOpIdentityVerifier = {
   verify: async () => undefined,
 };
+
+interface ControlledChild {
+  readonly handle: ForegroundProcessHandle;
+  readonly terminationSignals: readonly NodeJS.Signals[];
+  readonly terminationAttemptCount: number;
+  resolveExit(result: ForegroundProcessExit): void;
+}
+
+interface ControlledChildOptions {
+  readonly resolveOnTerminate?: boolean;
+  readonly onTerminate?: () => void;
+}
+
+function createControlledChild(
+  options: ControlledChildOptions = {},
+): ControlledChild {
+  let completed = false;
+  let terminationAttemptCount = 0;
+  let settleExit: (result: ForegroundProcessExit) => void = () => undefined;
+  const exit = new Promise<ForegroundProcessExit>((resolvePromise) => {
+    settleExit = resolvePromise;
+  });
+  const terminationSignals: NodeJS.Signals[] = [];
+  const resolveExit = (result: ForegroundProcessExit): void => {
+    if (completed) {
+      return;
+    }
+    completed = true;
+    settleExit(result);
+  };
+  return {
+    handle: {
+      exit,
+      terminate: (signal = "SIGTERM") => {
+        terminationAttemptCount += 1;
+        options.onTerminate?.();
+        if (completed) {
+          return false;
+        }
+        terminationSignals.push(signal);
+        if (options.resolveOnTerminate !== false) {
+          resolveExit({ exitCode: null, signal });
+        }
+        return true;
+      },
+    },
+    terminationSignals,
+    get terminationAttemptCount() {
+      return terminationAttemptCount;
+    },
+    resolveExit,
+  };
+}
+
+async function readyImmediately(endpoint: string | URL) {
+  return {
+    endpoint: String(endpoint),
+    attempts: 1,
+    elapsedMilliseconds: 0,
+  };
+}
 
 function createManifest(): RuntimeInstallManifest {
   return {

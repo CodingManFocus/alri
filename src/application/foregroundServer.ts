@@ -68,6 +68,24 @@ export interface LlamaCppForegroundServerDependencies {
   readonly afterReady?: () => Promise<void>;
 }
 
+interface AbortObservation {
+  readonly promise: Promise<AbortOutcome>;
+  readonly dispose: () => void;
+}
+
+interface AbortOutcome {
+  readonly kind: "aborted";
+  readonly reason: unknown;
+}
+
+type ProcessLifetimeOutcome =
+  | { readonly kind: "exit"; readonly exit: ForegroundProcessExit }
+  | AbortOutcome;
+
+type ReadyBoundaryOutcome =
+  | ProcessLifetimeOutcome
+  | { readonly kind: "nextTurn" };
+
 export class LlamaCppForegroundServer {
   private readonly foregroundProcess: ForegroundProcessStarter;
   private readonly healthProbe: ServerHealthProbe;
@@ -95,67 +113,105 @@ export class LlamaCppForegroundServer {
   public async run(
     request: LlamaCppForegroundServerRequest,
   ): Promise<ForegroundProcessExit> {
-    const launch = createLlamaCppServerLaunch(request);
     throwIfAborted(request.signal);
+    const launch = createLlamaCppServerLaunch(request);
     const lease = await this.endpointLeaseProvider.acquire(
       launch.host,
       launch.port,
     );
     let child: ForegroundProcessHandle | undefined;
+    let abortObservation: AbortObservation | undefined;
+    let terminationRequested = false;
     let operationFailed = false;
+    const terminateOwnedChild = (): void => {
+      if (terminationRequested || child === undefined) {
+        return;
+      }
+      terminationRequested = true;
+      child.terminate("SIGTERM");
+    };
 
     try {
       throwIfAborted(request.signal);
-      await this.portAvailabilityProbe.assertAvailable(launch.host, launch.port);
+      await waitForOperationOrAbort(
+        this.portAvailabilityProbe.assertAvailable(launch.host, launch.port),
+        request.signal,
+      );
       throwIfAborted(request.signal);
       child = this.foregroundProcess.start(launch.command);
+      abortObservation = observeAbort(request.signal);
+      throwIfAborted(request.signal);
       const endpoint = createHealthProbeUrl(launch.host, launch.port);
-      const ready = await this.healthProbe.waitForReady(endpoint, {
-        ...(request.startupTimeoutMilliseconds === undefined
-          ? {}
-          : { timeoutMilliseconds: request.startupTimeoutMilliseconds }),
-        ...(request.healthIntervalMilliseconds === undefined
-          ? {}
-          : { intervalMilliseconds: request.healthIntervalMilliseconds }),
-        ...(request.signal === undefined ? {} : { signal: request.signal }),
-        earlyExit: child.exit,
-      });
-      await this.identityVerifier.verify({
-        healthEndpoint: endpoint,
-        expectedModelPath: launch.modelPath,
-        expectedAlias: launch.alias,
-        ...(launch.apiKeyFile === undefined
-          ? {}
-          : { apiKeyFile: launch.apiKeyFile }),
-        ...(request.signal === undefined ? {} : { signal: request.signal }),
-        ...(request.startupTimeoutMilliseconds === undefined
-          ? {}
-          : {
-              timeoutMilliseconds: Math.min(
-                request.startupTimeoutMilliseconds,
-                5_000,
-              ),
-            }),
-      });
-      const earlyExit = await observeEarlyExit(child.exit, this.afterReady);
-      if (earlyExit !== undefined) {
-        throw exitedBeforeReadyError(earlyExit);
+      const ready = await waitForOperationOrObservedAbort(
+        this.healthProbe.waitForReady(endpoint, {
+          ...(request.startupTimeoutMilliseconds === undefined
+            ? {}
+            : { timeoutMilliseconds: request.startupTimeoutMilliseconds }),
+          ...(request.healthIntervalMilliseconds === undefined
+            ? {}
+            : { intervalMilliseconds: request.healthIntervalMilliseconds }),
+          ...(request.signal === undefined ? {} : { signal: request.signal }),
+          earlyExit: child.exit,
+        }),
+        abortObservation,
+      );
+      await waitForOperationOrObservedAbort(
+        this.identityVerifier.verify({
+          healthEndpoint: endpoint,
+          expectedModelPath: launch.modelPath,
+          expectedAlias: launch.alias,
+          ...(launch.apiKeyFile === undefined
+            ? {}
+            : { apiKeyFile: launch.apiKeyFile }),
+          ...(request.signal === undefined ? {} : { signal: request.signal }),
+          ...(request.startupTimeoutMilliseconds === undefined
+            ? {}
+            : {
+                timeoutMilliseconds: Math.min(
+                  request.startupTimeoutMilliseconds,
+                  5_000,
+                ),
+              }),
+        }),
+        abortObservation,
+      );
+      const readyBoundary = await observeReadyBoundary(
+        child.exit,
+        this.afterReady,
+        abortObservation,
+      );
+      if (readyBoundary.kind === "exit") {
+        throw exitedBeforeReadyError(readyBoundary.exit);
       }
+      if (readyBoundary.kind === "aborted") {
+        throw readyBoundary.reason;
+      }
+      throwIfAborted(request.signal);
+
       request.onReady?.({
         ...ready,
         host: launch.host,
         port: launch.port,
         alias: launch.alias,
       });
-      return await child.exit;
+      throwIfAborted(request.signal);
+
+      const processOutcome = await observeProcessLifetime(
+        child.exit,
+        abortObservation,
+      );
+      throwIfAborted(request.signal);
+      if (processOutcome.kind === "aborted") {
+        throw processOutcome.reason;
+      }
+      return processOutcome.exit;
     } catch (error) {
       operationFailed = true;
-      if (child !== undefined) {
-        child.terminate("SIGTERM");
-        await child.exit.catch(() => undefined);
-      }
+      terminateOwnedChild();
+      await child?.exit.catch(() => undefined);
       throw error;
     } finally {
+      abortObservation?.dispose();
       try {
         await lease.release();
       } catch (error) {
@@ -167,20 +223,114 @@ export class LlamaCppForegroundServer {
   }
 }
 
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) {
-    throw signal.reason ?? new Error("llama.cpp server operation was cancelled.");
+async function waitForOperationOrAbort<T>(
+  operation: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T> {
+  throwIfAborted(signal);
+  const abortObservation = observeAbort(signal);
+  try {
+    return await waitForOperationOrObservedAbort(
+      operation,
+      abortObservation,
+    );
+  } finally {
+    abortObservation?.dispose();
   }
 }
 
-async function observeEarlyExit(
+async function waitForOperationOrObservedAbort<T>(
+  operation: Promise<T>,
+  abortObservation: AbortObservation | undefined,
+): Promise<T> {
+  if (abortObservation === undefined) {
+    return operation;
+  }
+  const outcome = await Promise.race([
+    operation.then((value) => ({ kind: "value", value }) as const),
+    abortObservation.promise,
+  ]);
+  if (outcome.kind === "aborted") {
+    throw outcome.reason;
+  }
+  return outcome.value;
+}
+
+function observeAbort(
+  signal: AbortSignal | undefined,
+): AbortObservation | undefined {
+  if (signal === undefined) {
+    return undefined;
+  }
+  if (signal.aborted) {
+    return {
+      promise: Promise.resolve({
+        kind: "aborted",
+        reason: abortReason(signal),
+      }),
+      dispose: () => undefined,
+    };
+  }
+
+  let listener: (() => void) | undefined;
+  const promise = new Promise<AbortOutcome>((resolvePromise) => {
+    listener = (): void => {
+      resolvePromise({ kind: "aborted", reason: abortReason(signal) });
+    };
+    signal.addEventListener("abort", listener, { once: true });
+  });
+  return {
+    promise,
+    dispose: () => {
+      if (listener !== undefined) {
+        signal.removeEventListener("abort", listener);
+        listener = undefined;
+      }
+    },
+  };
+}
+
+async function observeReadyBoundary(
   exit: Promise<ForegroundProcessExit>,
   afterReady: () => Promise<void>,
-): Promise<ForegroundProcessExit | undefined> {
+  abortObservation: AbortObservation | undefined,
+): Promise<ReadyBoundaryOutcome> {
+  const outcomes: Array<Promise<ReadyBoundaryOutcome>> = [
+    exit.then((result) => ({ kind: "exit", exit: result }) as const),
+    afterReady().then(() => ({ kind: "nextTurn" }) as const),
+  ];
+  if (abortObservation !== undefined) {
+    outcomes.push(abortObservation.promise);
+  }
+  return Promise.race(outcomes);
+}
+
+async function observeProcessLifetime(
+  exit: Promise<ForegroundProcessExit>,
+  abortObservation: AbortObservation | undefined,
+): Promise<ProcessLifetimeOutcome> {
+  if (abortObservation === undefined) {
+    return { kind: "exit", exit: await exit };
+  }
   return Promise.race([
-    exit,
-    afterReady().then(() => undefined),
+    exit.then((result) => ({ kind: "exit", exit: result }) as const),
+    abortObservation.promise,
   ]);
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) {
+    throw abortReason(signal);
+  }
+}
+
+function abortReason(signal: AbortSignal): unknown {
+  return (
+    signal.reason ??
+    new AlriError("llama.cpp server operation was cancelled.", {
+      code: "cancelled",
+    })
+  );
 }
 
 function exitedBeforeReadyError(result: ForegroundProcessExit): AlriError {
