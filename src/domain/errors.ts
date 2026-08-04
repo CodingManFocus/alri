@@ -10,6 +10,7 @@ export type AlriErrorCode =
   | "archiveInvalid"
   | "serverStartFailed"
   | "serverNotFound"
+  | "cancelled"
   | "stateInvalid"
   | "unexpected";
 
@@ -51,4 +52,3 @@ export function toAlriError(error: unknown): AlriError {
     cause: error,
   });
 }
-

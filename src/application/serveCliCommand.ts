@@ -7,6 +7,7 @@ import { ProgressRenderer } from "../cli/progressRenderer.js";
 import { AlriError } from "../domain/errors.js";
 import type { ModelManager } from "./modelManager.js";
 import type { RuntimeInstallationStore } from "../infrastructure/runtimeInstallationStore.js";
+import { withProcessCancellation } from "../infrastructure/process/processCancellation.js";
 import type {
   LlamaCppFlashAttention,
   LlamaCppGpuLayers,
@@ -86,19 +87,22 @@ export class ServeCliCommand {
       });
     }
     const expectedSha256 = arguments_.getString("sha256");
-    const model = await this.modelResolver.resolve(modelReference, {
-      ...(expectedSha256 === undefined ? {} : { expectedSha256 }),
-      onProgress: (progress) => {
-        this.progressRenderer.report({
-          stage: "download",
-          message: "Downloading model.",
-          completedBytes: progress.downloadedBytes,
-          ...(progress.totalBytes === undefined
-            ? {}
-            : { totalBytes: progress.totalBytes }),
-        });
-      },
-    });
+    const model = await withProcessCancellation(async (signal) =>
+      this.modelResolver.resolve(modelReference, {
+        ...(expectedSha256 === undefined ? {} : { expectedSha256 }),
+        signal,
+        onProgress: (progress) => {
+          this.progressRenderer.report({
+            stage: "download",
+            message: "Downloading model.",
+            completedBytes: progress.downloadedBytes,
+            ...(progress.totalBytes === undefined
+              ? {}
+              : { totalBytes: progress.totalBytes }),
+          });
+        },
+      }),
+    );
 
     const host = arguments_.getString("host");
     const alias =

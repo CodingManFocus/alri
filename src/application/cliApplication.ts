@@ -12,6 +12,7 @@ import type { CliOutput } from "../cli/output.js";
 import { ProgressRenderer } from "../cli/progressRenderer.js";
 import type { DoctorService } from "./doctor.js";
 import type { RuntimeInstallationStore } from "../infrastructure/runtimeInstallationStore.js";
+import { withProcessCancellation } from "../infrastructure/process/processCancellation.js";
 import type { ModelCliCommand } from "./modelCliCommand.js";
 import type { RuntimeToolCliCommand } from "./runtimeToolCliCommand.js";
 import type { ServeCliCommand } from "./serveCliCommand.js";
@@ -237,14 +238,17 @@ export class CliApplication {
         code: "unexpected",
       });
     }
-    const installed = await installer.install({
-      version: arguments_.getString("version") ?? "latest",
-      backend: backendValue as RuntimeBackend,
-      ...(cudaVersion === undefined ? {} : { cudaVersion }),
-      ...(syclPrecision === undefined ? {} : { syclPrecision }),
-      reinstall: arguments_.getBoolean("reinstall"),
-      onProgress: (event) => this.progressRenderer.report(event),
-    });
+    const installed = await withProcessCancellation(async (signal) =>
+      installer.install({
+        version: arguments_.getString("version") ?? "latest",
+        backend: backendValue as RuntimeBackend,
+        ...(cudaVersion === undefined ? {} : { cudaVersion }),
+        ...(syclPrecision === undefined ? {} : { syclPrecision }),
+        reinstall: arguments_.getBoolean("reinstall"),
+        signal,
+        onProgress: (event) => this.progressRenderer.report(event),
+      }),
+    );
 
     if (this.output.isJson) {
       this.output.data({

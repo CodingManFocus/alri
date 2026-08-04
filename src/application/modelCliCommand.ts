@@ -4,6 +4,7 @@ import type { CliArguments } from "../cli/argumentParser.js";
 import { modelsHelp } from "../cli/help.js";
 import type { CliOutput } from "../cli/output.js";
 import { ProgressRenderer } from "../cli/progressRenderer.js";
+import { withProcessCancellation } from "../infrastructure/process/processCancellation.js";
 
 type ModelService = Pick<ModelManager, "list" | "register" | "resolve">;
 
@@ -81,23 +82,26 @@ export class ModelCliCommand {
       3,
       "A local path, HTTP(S) URL, or hf:// reference is required.",
     );
-    const record = await this.modelService.register({
-      name,
-      reference,
-      copy: arguments_.getBoolean("copy"),
-      force: arguments_.getBoolean("force"),
-      ...optionalSha256(arguments_),
-      onProgress: (progress) => {
-        this.progressRenderer.report({
-          stage: "download",
-          message: `Downloading model ${name}.`,
-          completedBytes: progress.downloadedBytes,
-          ...(progress.totalBytes === undefined
-            ? {}
-            : { totalBytes: progress.totalBytes }),
-        });
-      },
-    });
+    const record = await withProcessCancellation(async (signal) =>
+      this.modelService.register({
+        name,
+        reference,
+        copy: arguments_.getBoolean("copy"),
+        force: arguments_.getBoolean("force"),
+        ...optionalSha256(arguments_),
+        signal,
+        onProgress: (progress) => {
+          this.progressRenderer.report({
+            stage: "download",
+            message: `Downloading model ${name}.`,
+            completedBytes: progress.downloadedBytes,
+            ...(progress.totalBytes === undefined
+              ? {}
+              : { totalBytes: progress.totalBytes }),
+          });
+        },
+      }),
+    );
 
     if (this.output.isJson) {
       this.output.data({ registered: true, model: record });
@@ -116,19 +120,22 @@ export class ModelCliCommand {
       2,
       "A model name, local path, HTTP(S) URL, or hf:// reference is required.",
     );
-    const resolved = await this.modelService.resolve(reference, {
-      ...optionalSha256(arguments_),
-      onProgress: (progress) => {
-        this.progressRenderer.report({
-          stage: "download",
-          message: "Downloading model.",
-          completedBytes: progress.downloadedBytes,
-          ...(progress.totalBytes === undefined
-            ? {}
-            : { totalBytes: progress.totalBytes }),
-        });
-      },
-    });
+    const resolved = await withProcessCancellation(async (signal) =>
+      this.modelService.resolve(reference, {
+        ...optionalSha256(arguments_),
+        signal,
+        onProgress: (progress) => {
+          this.progressRenderer.report({
+            stage: "download",
+            message: "Downloading model.",
+            completedBytes: progress.downloadedBytes,
+            ...(progress.totalBytes === undefined
+              ? {}
+              : { totalBytes: progress.totalBytes }),
+          });
+        },
+      }),
+    );
 
     if (this.output.isJson) {
       this.output.data({ resolved: true, model: resolved });
