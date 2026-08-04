@@ -14,6 +14,7 @@ import { ForegroundProcess } from "../infrastructure/process/foregroundProcess.j
 import { RuntimeInstallationStore } from "../infrastructure/runtimeInstallationStore.js";
 import { CommandProbe } from "../infrastructure/system/commandProbe.js";
 import { LlamaCppInstaller } from "../runtime/llamaCpp/llamaCppInstaller.js";
+import { LlamaCppSourceInstaller } from "../runtime/llamaCpp/llamaCppSourceInstaller.js";
 import { LlamaCppReleaseClient } from "../runtime/llamaCpp/llamaCppReleaseClient.js";
 import { packageVersion } from "../version.js";
 
@@ -39,6 +40,11 @@ export function createCliApplication(output: CliOutput): CliApplication {
     extractArchive,
     installationStore,
   });
+  const llamaCppSourceInstaller = new LlamaCppSourceInstaller({
+    paths,
+    commandExecutor: commandRunner,
+    installationStore,
+  });
   const doctorService = new DoctorService(
     new CommandProbe(commandRunner),
     installationStore,
@@ -59,6 +65,7 @@ export function createCliApplication(output: CliOutput): CliApplication {
 
   return new CliApplication(output, {
     llamaCppInstaller,
+    llamaCppSourceInstaller,
     installationStore,
     doctorService,
     modelCliCommand,

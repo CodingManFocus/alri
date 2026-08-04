@@ -5,6 +5,7 @@ import {
 } from "../domain/runtime.js";
 import { listRuntimeDescriptors } from "../runtime/runtimeCatalog.js";
 import type { LlamaCppInstaller } from "../runtime/llamaCpp/llamaCppInstaller.js";
+import type { LlamaCppSourceInstaller } from "../runtime/llamaCpp/llamaCppSourceInstaller.js";
 import { packageVersion } from "../version.js";
 import type { CliArguments } from "../cli/argumentParser.js";
 import { rootHelp } from "../cli/help.js";
@@ -18,7 +19,8 @@ import type { RuntimeToolCliCommand } from "./runtimeToolCliCommand.js";
 import type { ServeCliCommand } from "./serveCliCommand.js";
 
 export interface CliApplicationServices {
-  readonly llamaCppInstaller?: LlamaCppInstaller;
+  readonly llamaCppInstaller?: Pick<LlamaCppInstaller, "install">;
+  readonly llamaCppSourceInstaller?: Pick<LlamaCppSourceInstaller, "install">;
   readonly installationStore?: RuntimeInstallationStore;
   readonly doctorService?: DoctorService;
   readonly modelCliCommand?: ModelCliCommand;
@@ -172,10 +174,17 @@ export class CliApplication {
   private async installRuntime(arguments_: CliArguments): Promise<void> {
     arguments_.assertOnlyOptions([
       "backend",
+      "buildTimeout",
+      "cmakeDefinition",
+      "cmakeExecutable",
       "cudaVersion",
+      "gitExecutable",
       "help",
+      "jobs",
       "json",
+      "native",
       "reinstall",
+      "source",
       "syclPrecision",
       "version",
     ]);
@@ -232,38 +241,212 @@ export class CliApplication {
       });
     }
 
-    const installer = this.services.llamaCppInstaller;
-    if (installer === undefined) {
-      throw new AlriError("The llama.cpp installer is not configured.", {
-        code: "unexpected",
-      });
-    }
-    const installed = await withProcessCancellation(async (signal) =>
-      installer.install({
-        version: arguments_.getString("version") ?? "latest",
-        backend: backendValue as RuntimeBackend,
-        ...(cudaVersion === undefined ? {} : { cudaVersion }),
-        ...(syclPrecision === undefined ? {} : { syclPrecision }),
-        reinstall: arguments_.getBoolean("reinstall"),
-        signal,
-        onProgress: (event) => this.progressRenderer.report(event),
-      }),
-    );
+    const sourceBuild = arguments_.getBoolean("source");
+    const version = arguments_.getString("version") ?? "latest";
+    const installed = sourceBuild
+      ? await this.installLlamaCppSource(arguments_, {
+          version,
+          backend: backendValue as RuntimeBackend,
+          syclPrecision,
+          cudaVersion,
+        })
+      : await this.installLlamaCppPrebuilt(arguments_, {
+          version,
+          backend: backendValue as RuntimeBackend,
+          syclPrecision,
+          cudaVersion,
+        });
 
     if (this.output.isJson) {
       this.output.data({
         installed: true,
+        sourceBuild,
         directory: installed.directory,
         manifest: installed.manifest,
       });
       return;
     }
     this.output.success(
-      `Installed llama.cpp ${installed.manifest.version} (${installed.manifest.backend}).`,
+      `Installed llama.cpp ${installed.manifest.version} (${installed.manifest.backend}${sourceBuild ? ", source" : ""}).`,
     );
     this.output.line(installed.directory);
   }
 
+  private async installLlamaCppPrebuilt(
+    arguments_: CliArguments,
+    options: {
+      readonly version: string;
+      readonly backend: RuntimeBackend;
+      readonly syclPrecision: string | undefined;
+      readonly cudaVersion: string | undefined;
+    },
+  ) {
+    const sourceOnlyOptions = [
+      "buildTimeout",
+      "cmakeDefinition",
+      "cmakeExecutable",
+      "gitExecutable",
+      "jobs",
+      "native",
+    ];
+    const usedSourceOption = sourceOnlyOptions.find((name) => arguments_.has(name));
+    if (usedSourceOption !== undefined) {
+      throw new AlriError(
+        `--${toKebabCase(usedSourceOption)} requires --source.`,
+        { code: "invalidArguments", exitCode: 2 },
+      );
+    }
+    const installer = requireService(
+      this.services.llamaCppInstaller,
+      "The llama.cpp prebuilt installer",
+    );
+    return await withProcessCancellation(async (signal) =>
+      installer.install({
+        version: options.version,
+        backend: options.backend,
+        ...(options.cudaVersion === undefined
+          ? {}
+          : { cudaVersion: options.cudaVersion }),
+        ...(options.syclPrecision === undefined
+          ? {}
+          : { syclPrecision: options.syclPrecision as "fp32" | "fp16" }),
+        reinstall: arguments_.getBoolean("reinstall"),
+        signal,
+        onProgress: (event) => this.progressRenderer.report(event),
+      }),
+    );
+  }
+
+  private async installLlamaCppSource(
+    arguments_: CliArguments,
+    options: {
+      readonly version: string;
+      readonly backend: RuntimeBackend;
+      readonly syclPrecision: string | undefined;
+      readonly cudaVersion: string | undefined;
+    },
+  ) {
+    if (options.version === "latest") {
+      throw new AlriError("--source requires an exact --version tag.", {
+        code: "invalidArguments",
+        exitCode: 2,
+        hint: "Use an official tag such as --version b10250.",
+      });
+    }
+    if (options.cudaVersion !== undefined) {
+      throw new AlriError("--cuda-version is only valid for prebuilt artifacts.", {
+        code: "invalidArguments",
+        exitCode: 2,
+      });
+    }
+    const installer = requireService(
+      this.services.llamaCppSourceInstaller,
+      "The llama.cpp source installer",
+    );
+    const jobs = parseOptionalPositiveInteger(arguments_, "jobs");
+    const buildTimeoutMilliseconds = parseOptionalPositiveInteger(
+      arguments_,
+      "buildTimeout",
+    );
+    const cmakeDefinitions = parseCmakeDefinitions(
+      arguments_.getStrings("cmakeDefinition"),
+    );
+    const gitExecutable = arguments_.getString("gitExecutable");
+    const cmakeExecutable = arguments_.getString("cmakeExecutable");
+    return await withProcessCancellation(async (signal) =>
+      installer.install({
+        tag: options.version,
+        backend: options.backend,
+        ...(options.syclPrecision === undefined
+          ? {}
+          : { syclPrecision: options.syclPrecision as "fp32" | "fp16" }),
+        ...(jobs === undefined ? {} : { jobs }),
+        ...(arguments_.has("native")
+          ? { nativeOptimization: arguments_.getBoolean("native") }
+          : {}),
+        ...(buildTimeoutMilliseconds === undefined
+          ? {}
+          : { buildTimeoutMilliseconds }),
+        ...(Object.keys(cmakeDefinitions).length === 0
+          ? {}
+          : { cmakeDefinitions }),
+        ...(gitExecutable === undefined ? {} : { gitExecutable }),
+        ...(cmakeExecutable === undefined ? {} : { cmakeExecutable }),
+        reinstall: arguments_.getBoolean("reinstall"),
+        signal,
+        onProgress: (event) => this.progressRenderer.report(event),
+      }),
+    );
+  }
+
+}
+
+function parseOptionalPositiveInteger(
+  arguments_: CliArguments,
+  option: string,
+): number | undefined {
+  const value = arguments_.getString(option);
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!/^[1-9]\d*$/u.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new AlriError(`--${toKebabCase(option)} must be a positive integer.`, {
+      code: "invalidArguments",
+      exitCode: 2,
+    });
+  }
+  return Number(value);
+}
+
+function parseCmakeDefinitions(
+  values: readonly string[],
+): Readonly<Record<string, string | number | boolean>> {
+  const definitions: Record<string, string | number | boolean> = {};
+  for (const value of values) {
+    const separator = value.indexOf("=");
+    if (separator <= 0) {
+      throw new AlriError(
+        `Invalid --cmake-definition: ${value}. Expected NAME=VALUE.`,
+        { code: "invalidArguments", exitCode: 2 },
+      );
+    }
+    const name = value.slice(0, separator);
+    const rawValue = value.slice(separator + 1);
+    if (!/^[A-Z][A-Z0-9_]*$/u.test(name)) {
+      throw new AlriError(`Invalid CMake definition name: ${name}.`, {
+        code: "invalidArguments",
+        exitCode: 2,
+      });
+    }
+    if (Object.hasOwn(definitions, name)) {
+      throw new AlriError(`Duplicate CMake definition: ${name}.`, {
+        code: "invalidArguments",
+        exitCode: 2,
+      });
+    }
+    definitions[name] = parseCmakeValue(rawValue);
+  }
+  return definitions;
+}
+
+function parseCmakeValue(value: string): string | number | boolean {
+  if (/^(?:ON|TRUE)$/iu.test(value)) {
+    return true;
+  }
+  if (/^(?:OFF|FALSE)$/iu.test(value)) {
+    return false;
+  }
+  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u.test(value)) {
+    const number = Number(value);
+    if (Number.isFinite(number)) {
+      return number;
+    }
+  }
+  return value;
+}
+
+function toKebabCase(value: string): string {
+  return value.replace(/[A-Z]/gu, (character) => `-${character.toLowerCase()}`);
 }
 
 function requireService<T>(service: T | undefined, name: string): T {

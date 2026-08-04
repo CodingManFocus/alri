@@ -32,6 +32,12 @@ Install options:
   --cuda-version <ver>   Windows CUDA runtime variant, such as 12.4
   --sycl-precision <p>   Linux SYCL precision: fp32 (default) or fp16
   --reinstall            Atomically replace an existing matching install
+  --source               Build an exact llama.cpp tag from official source
+  --jobs <n>             Parallel source build jobs
+  --[no-]native          Toggle host-native compiler optimization
+  --build-timeout <ms>   Source compilation timeout
+  --cmake-definition <NAME=VALUE>
+                         Repeat an additional non-managed CMake definition
 `;
 
 export const modelsHelp = `ALRI model management

@@ -3,6 +3,7 @@ import { Writable } from "node:stream";
 import test from "node:test";
 
 import { ModelCliCommand } from "../src/application/modelCliCommand.js";
+import { CliApplication } from "../src/application/cliApplication.js";
 import { RuntimeToolCliCommand } from "../src/application/runtimeToolCliCommand.js";
 import { ServeCliCommand } from "../src/application/serveCliCommand.js";
 import { parseArguments } from "../src/cli/argumentParser.js";
@@ -12,6 +13,7 @@ import type { RuntimeInstallManifest } from "../src/domain/installation.js";
 import type { ModelRecord, ResolvedModel } from "../src/domain/model.js";
 import type { CommandSpec } from "../src/domain/process.js";
 import type { LlamaCppForegroundServerRequest } from "../src/application/foregroundServer.js";
+import type { LlamaCppSourceInstallRequest } from "../src/runtime/llamaCpp/llamaCppSourceInstaller.js";
 
 const digest = "a".repeat(64);
 const modelRecord: ModelRecord = {
@@ -197,6 +199,71 @@ test("lists and runs discovered llama.cpp tools with passthrough isolation", asy
     "output.gguf",
     "Q4_K_M",
   ]);
+});
+
+test("routes exact source build options without reinterpreting definitions", async () => {
+  const capture = createOutputCapture();
+  let sourceRequest: LlamaCppSourceInstallRequest | undefined;
+  const installation = {
+    directory: "/runtime/source",
+    manifest: createManifest({ llama: "files/llama" }),
+  };
+  const application = new CliApplication(capture.output, {
+    llamaCppSourceInstaller: {
+      install: async (request) => {
+        sourceRequest = request;
+        return installation;
+      },
+    },
+  });
+
+  await application.run(
+    parseArguments([
+      "install",
+      "llama.cpp",
+      "--source",
+      "--version",
+      "b10250",
+      "--backend",
+      "cpu",
+      "--jobs",
+      "3",
+      "--native",
+      "--cmake-definition",
+      "GGML_SCHED_MAX_COPIES=8",
+    ]),
+  );
+
+  assert.ok(sourceRequest);
+  assert.equal(sourceRequest.tag, "b10250");
+  assert.equal(sourceRequest.jobs, 3);
+  assert.equal(sourceRequest.nativeOptimization, true);
+  assert.equal(sourceRequest.cmakeDefinitions?.GGML_SCHED_MAX_COPIES, 8);
+  assert.match(capture.stdout(), /source/u);
+});
+
+test("requires an exact source tag and rejects source-only options otherwise", async () => {
+  const capture = createOutputCapture();
+  const application = new CliApplication(capture.output, {
+    llamaCppSourceInstaller: {
+      install: async () => {
+        throw new Error("must not install");
+      },
+    },
+  });
+
+  await assert.rejects(
+    application.run(
+      parseArguments(["install", "llama.cpp", "--source"]),
+    ),
+    /requires an exact --version/u,
+  );
+  await assert.rejects(
+    application.run(
+      parseArguments(["install", "llama.cpp", "--jobs", "3"]),
+    ),
+    /requires --source/u,
+  );
 });
 
 function createManifest(
