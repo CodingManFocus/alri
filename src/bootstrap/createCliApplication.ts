@@ -4,6 +4,8 @@ import { LlamaCppForegroundServer } from "../application/foregroundServer.js";
 import { ModelCliCommand } from "../application/modelCliCommand.js";
 import { ModelManager } from "../application/modelManager.js";
 import { PythonRuntimeManager } from "../application/pythonRuntimeManager.js";
+import { PythonRuntimeForegroundServer } from "../application/pythonRuntimeForegroundServer.js";
+import { PythonRuntimeServeCliCommand } from "../application/pythonRuntimeServeCliCommand.js";
 import { RuntimeToolCliCommand } from "../application/runtimeToolCliCommand.js";
 import { ServeCliCommand } from "../application/serveCliCommand.js";
 import type { CliOutput } from "../cli/output.js";
@@ -75,11 +77,17 @@ export function createCliApplication(output: CliOutput): CliApplication {
   );
   const modelManager = new ModelManager({ paths, httpClient });
   const modelCliCommand = new ModelCliCommand(output, modelManager);
+  const pythonRuntimeServeCliCommand = new PythonRuntimeServeCliCommand(
+    output,
+    installationStore,
+    new PythonRuntimeForegroundServer(),
+  );
   const serveCliCommand = new ServeCliCommand(
     output,
     modelManager,
     installationStore,
     new LlamaCppForegroundServer(),
+    pythonRuntimeServeCliCommand,
   );
   const runtimeToolCliCommand = new RuntimeToolCliCommand(
     output,

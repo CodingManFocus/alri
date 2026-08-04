@@ -66,22 +66,31 @@ Options:
   --json                 Emit machine-readable JSON
 `;
 
-export const serveHelp = `Run a GGUF with the selected llama.cpp installation
+export const serveHelp = `Run a model with a selected managed runtime
 
 Usage:
-  alri serve <model> [options] [-- <llama-server arguments>]
+  alri serve <model> [--runtime <runtime>] [options]
+  alri serve <gguf> [llama.cpp options] [-- <llama-server arguments>]
+
+Models:
+  llama.cpp                      Registered name, local/HTTP GGUF, or hf:// file
+  SGLang/vLLM                    Hugging Face model ID or local model directory
 
 Safe defaults:
-  The server binds to 127.0.0.1:8080 and disables the upstream web UI.
+  llama.cpp is the default runtime. Servers bind only to loopback by default:
+  llama.cpp 127.0.0.1:8080, SGLang 127.0.0.1:30000, vLLM 127.0.0.1:8000.
   Non-loopback hosts require --allow-network.
 
 Core options:
+  --runtime <runtime>            llama.cpp (default), sglang, or vllm
   --host <host>                 Bind host (default: 127.0.0.1)
-  --port <port>                 Bind port (default: 8080)
+  --port <port>                 Override the runtime default port
   --allow-network               Authorize a non-loopback bind
-  --alias <name>                Served model alias
-  --sha256 <digest>             Require the model digest
   --startup-timeout <ms>        Model readiness timeout
+
+llama.cpp options:
+  --alias <name>                Served model alias
+  --sha256 <digest>             Require the GGUF digest
   --api-key-file <path>         llama.cpp API key file
   --offline                     Disable network access in llama.cpp
 
@@ -103,6 +112,25 @@ Inference options:
   --[no-]cache-prompt           Toggle prompt cache reuse
   --metrics                     Enable metrics endpoint
   --[no-]slots                  Toggle slots endpoint
+
+SGLang/vLLM options:
+  --tensor-parallel-size <n>    Number of tensor-parallel GPU workers
+  --served-model-name <name>    Public OpenAI-compatible model name
+  --dtype <type>                auto, bfloat16, float, float16, float32, or half
+  --trust-remote-code           Explicitly allow model repository code
+
+SGLang options:
+  --context-length <n>          Maximum context length
+  --memory-fraction-static <f>  Static memory fraction in (0, 1]
+  --disable-cuda-graph          Disable CUDA graph capture
+
+vLLM options:
+  --max-model-length <n>        Maximum model context length
+  --gpu-memory-utilization <f>  GPU memory fraction in (0, 1]
+  --generation-config <value>   auto, vllm, or a config path
+
+Python runtime passthrough arguments are intentionally disabled until upstream
+option aliases can be constrained without weakening ALRI's bind policy.
 `;
 
 export const runHelp = `Run an executable from the selected runtime installation

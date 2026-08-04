@@ -9,6 +9,7 @@ const booleanOptionNames = new Set([
   "contextShift",
   "copy",
   "detach",
+  "disableCudaGraph",
   "dryRun",
   "follow",
   "force",

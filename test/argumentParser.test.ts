@@ -68,3 +68,14 @@ test("reports unknown options in kebab-case", () => {
     /--unknown-option/u,
   );
 });
+
+test("treats disable-cuda-graph as a boolean without consuming the model", () => {
+  const arguments_ = parseArguments([
+    "serve",
+    "--disable-cuda-graph",
+    "owner/model",
+  ]);
+
+  assert.equal(arguments_.getBoolean("disableCudaGraph"), true);
+  assert.deepEqual(arguments_.positionals, ["serve", "owner/model"]);
+});

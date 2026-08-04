@@ -14,10 +14,12 @@ import type {
   LlamaCppSplitMode,
 } from "../runtime/llamaCpp/llamaCppServerCommand.js";
 import type { LlamaCppForegroundServer } from "./foregroundServer.js";
+import type { PythonRuntimeServeCliCommand } from "./pythonRuntimeServeCliCommand.js";
 
 type ModelResolver = Pick<ModelManager, "resolve">;
 type ForegroundServer = Pick<LlamaCppForegroundServer, "run">;
 type InstallationSelector = Pick<RuntimeInstallationStore, "getSelected">;
+type PythonServeCommand = Pick<PythonRuntimeServeCliCommand, "run">;
 
 export class ServeCliCommand {
   private readonly progressRenderer: ProgressRenderer;
@@ -27,6 +29,7 @@ export class ServeCliCommand {
     private readonly modelResolver: ModelResolver,
     private readonly installationStore: InstallationSelector,
     private readonly foregroundServer: ForegroundServer,
+    private readonly pythonServeCommand?: PythonServeCommand,
   ) {
     this.progressRenderer = new ProgressRenderer(output);
   }
@@ -35,6 +38,23 @@ export class ServeCliCommand {
     if (arguments_.getBoolean("help")) {
       this.output.line(serveHelp.trimEnd());
       return;
+    }
+    const runtime = arguments_.getString("runtime") ?? "llama.cpp";
+    if (runtime === "sglang" || runtime === "vllm") {
+      if (this.pythonServeCommand === undefined) {
+        throw new AlriError(`${runtime} serving is not configured.`, {
+          code: "unexpected",
+        });
+      }
+      await this.pythonServeCommand.run(arguments_, runtime);
+      return;
+    }
+    if (runtime !== "llama.cpp") {
+      throw new AlriError(`Unsupported serving runtime: ${runtime}`, {
+        code: "unsupportedRuntime",
+        exitCode: 2,
+        hint: "Choose llama.cpp, sglang, or vllm.",
+      });
     }
     arguments_.assertOnlyOptions([
       "alias",
@@ -58,6 +78,7 @@ export class ServeCliCommand {
       "offline",
       "parallel",
       "port",
+      "runtime",
       "sha256",
       "slots",
       "splitMode",
