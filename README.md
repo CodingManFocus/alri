@@ -17,10 +17,9 @@ requires them.
 ## Status
 
 ALRI is under active development. Its npm tarball and external consumer surface
-are verified in CI-style local checks, but the package is not published to npm
-yet. llama.cpp is the primary compatibility target. SGLang and vLLM are
-intentionally marked beta because their Python, CUDA, driver, and GPU
-compatibility constraints are more environment-dependent.
+are verified before publication. llama.cpp is the primary compatibility target.
+SGLang and vLLM are intentionally marked beta because their Python, CUDA,
+driver, and GPU compatibility constraints are more environment-dependent.
 
 ## Requirements
 
@@ -38,6 +37,12 @@ runtime artifacts or isolated Python environments, and reports actionable
 diagnostics when a required system component is missing.
 
 ## Library API
+
+Install ALRI as a library:
+
+```bash
+npm install alri
+```
 
 The package root exposes a deliberately small, typed API. The normal application
 flow is to ensure a host-appropriate runtime is installed and selected, start a
@@ -137,6 +142,13 @@ const models = await client.listModels();
 ```
 
 ## Build and run
+
+Install the CLI globally from npm:
+
+```bash
+npm install --global alri
+alri --help
+```
 
 ```bash
 npm ci
@@ -351,6 +363,10 @@ npm test
 npm run verify:package
 npm run verify
 ```
+
+Stable npm releases are published from GitHub Releases. The release tag must be
+exactly `v` followed by the version in `package.json`, such as `v0.1.0`.
+Pre-releases are deliberately not published by the stable release workflow.
 
 Package verification runs `npm pack`, installs the produced tarball into an
 empty offline consumer project, checks the root import and private deep-import

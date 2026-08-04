@@ -2,6 +2,14 @@
   "name": "alri",
   "version": "0.1.0",
   "description": "Auto LLM Runtime Installer",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CodingManFocus/alri.git"
+  },
+  "homepage": "https://github.com/CodingManFocus/alri#readme",
+  "bugs": {
+    "url": "https://github.com/CodingManFocus/alri/issues"
+  },
   "type": "module",
   "types": "./dist/src/index.d.ts",
   "bin": {
@@ -28,7 +36,12 @@
   "engines": {
     "node": ">=22.0.0"
   },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "scripts": {
+    "audit:publication": "node ./scripts/auditPublication.mjs",
     "build": "tsc --project tsconfig.json",
     "build:package": "tsc --project tsconfig.package.json",
     "check": "tsc --project tsconfig.json --noEmit",
@@ -37,8 +50,10 @@
     "start": "node ./dist/src/cli.js",
     "test": "npm run build && node ./scripts/runTests.mjs",
     "prepack": "npm run clean && npm run build:package",
+    "prepublishOnly": "npm run audit:publication && npm run verify",
     "verify:package": "node ./scripts/verifyPackage.mjs",
-    "verify": "npm test && npm run verify:package"
+    "verify": "npm test && npm run verify:package",
+    "verify:release": "node ./scripts/verifyRelease.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
