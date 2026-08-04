@@ -76,3 +76,39 @@ test("does not steal an old lock from a live owner", async () => {
     /Another ALRI operation holds/u,
   );
 });
+
+test("serializes concurrent recovery so only one caller owns the lock", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "alri-lock-"));
+  const lockPath = join(directory, "install.lock");
+  await writeFile(
+    lockPath,
+    JSON.stringify({
+      token: "dead-owner",
+      processId: 999_997,
+      createdAt: "2026-08-04T00:00:00.000Z",
+    }),
+  );
+  const options = {
+    now: () => new Date("2026-08-04T00:00:01.000Z"),
+    isProcessAlive: (processId: number) => processId === process.pid,
+  };
+
+  const results = await Promise.allSettled([
+    FileLock.acquire(lockPath, options),
+    FileLock.acquire(lockPath, options),
+  ]);
+  const acquired = results.filter(
+    (result): result is PromiseFulfilledResult<FileLock> =>
+      result.status === "fulfilled",
+  );
+  const rejected = results.filter(
+    (result): result is PromiseRejectedResult => result.status === "rejected",
+  );
+  assert.equal(acquired.length, 1);
+  assert.equal(rejected.length, 1);
+  assert.match(String(rejected[0]?.reason), /Another ALRI/u);
+  assert.match(await readFile(lockPath, "utf8"), /"processId"/u);
+
+  await acquired[0]?.value.release();
+  await assert.rejects(readFile(lockPath), { code: "ENOENT" });
+});

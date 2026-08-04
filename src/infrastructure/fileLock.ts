@@ -64,20 +64,15 @@ export class FileLock {
 
         const current = await readLockContents(lockPath);
         const age = now().getTime() - Date.parse(current.createdAt);
-        const ownerIsAlive = isProcessAlive(current.processId);
-        if (
-          attempt === 0 &&
-          !ownerIsAlive &&
-          age >= -staleAfterMilliseconds
-        ) {
-          await rm(lockPath, { force: true });
-          continue;
+        if (isProcessAlive(current.processId)) {
+          throw heldLockError(lockPath, current.processId);
+        }
+        if (attempt !== 0 || age < -staleAfterMilliseconds) {
+          throw invalidRecoveryState(lockPath);
         }
 
-        throw new AlriError(`Another ALRI operation holds ${lockPath}.`, {
-          code: "runtimeInstallFailed",
-          hint: `Wait for process ${current.processId} to finish and try again.`,
-        });
+        await recoverDeadLock(lockPath, current.token, isProcessAlive);
+        continue;
       }
     }
 
@@ -103,6 +98,63 @@ export class FileLock {
       }
     }
   }
+}
+
+async function recoverDeadLock(
+  lockPath: string,
+  expectedToken: string,
+  isProcessAlive: (processId: number) => boolean,
+): Promise<void> {
+  const recoveryPath = `${lockPath}.recovery`;
+  let recoveryFile;
+  try {
+    recoveryFile = await open(recoveryPath, "wx", 0o600);
+    await recoveryFile.writeFile(
+      `${JSON.stringify({ processId: process.pid, createdAt: new Date().toISOString() })}\n`,
+      "utf8",
+    );
+  } catch (error) {
+    await recoveryFile?.close().catch(() => undefined);
+    if (isNodeError(error) && error.code === "EEXIST") {
+      throw new AlriError(`Another ALRI process is recovering ${lockPath}.`, {
+        code: "runtimeInstallFailed",
+        hint: `Wait briefly and retry. If ${recoveryPath} remains after its owner exits, inspect it before removal.`,
+      });
+    }
+    throw error;
+  }
+
+  try {
+    const current = await readLockContents(lockPath);
+    if (
+      current.token !== expectedToken ||
+      isProcessAlive(current.processId)
+    ) {
+      throw heldLockError(lockPath, current.processId);
+    }
+    await rm(lockPath, { force: true });
+  } catch (error) {
+    if (!isNodeError(error) || error.code !== "ENOENT") {
+      throw error;
+    }
+  } finally {
+    await recoveryFile.close().catch(() => undefined);
+    await rm(recoveryPath, { force: true });
+  }
+}
+
+function heldLockError(lockPath: string, processId: number): AlriError {
+  return new AlriError(`Another ALRI operation holds ${lockPath}.`, {
+    code: "runtimeInstallFailed",
+    hint: `Wait for process ${processId} to finish and try again.`,
+  });
+}
+
+function invalidRecoveryState(lockPath: string): AlriError {
+  return new AlriError(`Unable to recover lock ${lockPath} safely.`, {
+    code: "stateInvalid",
+    hint: "Inspect the lock timestamp and owner before removing it manually.",
+  });
 }
 
 async function readLockContents(lockPath: string): Promise<LockContents> {
