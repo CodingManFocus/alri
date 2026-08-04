@@ -302,7 +302,7 @@ const consumerVerificationSource = String.raw`
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
-import * as alri from "alri";
+import * as alri from "@codingmanfocus/alri";
 
 const expectedFunctionExports = [
   "createAlri",
@@ -322,7 +322,7 @@ if (typeof alri.packageVersion !== "string" || alri.packageVersion.length === 0)
 
 let deepImportError;
 try {
-  await import("alri/bootstrap/createCliApplication.js");
+  await import("@codingmanfocus/alri/bootstrap/createCliApplication.js");
 } catch (error) {
   deepImportError = error;
 }
@@ -333,7 +333,7 @@ if (deepImportError?.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") {
   );
 }
 
-const packageDirectory = resolve("node_modules", "alri");
+const packageDirectory = resolve("node_modules", "@codingmanfocus", "alri");
 const packageManifest = JSON.parse(
   await readFile(join(packageDirectory, "package.json"), "utf8"),
 );
@@ -365,7 +365,7 @@ import {
   type AlriRuntimeInstallRequest,
   type AlriServerStartRequest,
   type OpenAiCompatibleChatRequest,
-} from "alri";
+} from "@codingmanfocus/alri";
 
 const runtimeRequest: AlriRuntimeInstallRequest = {
   runtime: "llama.cpp",

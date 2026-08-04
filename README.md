@@ -41,7 +41,7 @@ diagnostics when a required system component is missing.
 Install ALRI as a library:
 
 ```bash
-npm install alri
+npm install @codingmanfocus/alri
 ```
 
 The package root exposes a deliberately small, typed API. The normal application
@@ -49,7 +49,7 @@ flow is to ensure a host-appropriate runtime is installed and selected, start a
 model server, use its OpenAI-compatible client, then stop it explicitly:
 
 ```ts
-import { createAlri } from "alri";
+import { createAlri } from "@codingmanfocus/alri";
 
 const alri = createAlri();
 
@@ -146,7 +146,7 @@ const models = await client.listModels();
 Install the CLI globally from npm:
 
 ```bash
-npm install --global alri
+npm install --global @codingmanfocus/alri
 alri --help
 ```
 

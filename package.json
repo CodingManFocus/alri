@@ -1,5 +1,5 @@
 {
-  "name": "alri",
+  "name": "@codingmanfocus/alri",
   "version": "0.1.0",
   "description": "Auto LLM Runtime Installer",
   "repository": {
