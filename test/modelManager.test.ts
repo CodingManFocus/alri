@@ -362,7 +362,7 @@ function createManager(
 }
 
 function createGguf(version: number, contents: string): Buffer {
-  const header = Buffer.alloc(8);
+  const header = Buffer.alloc(24);
   header.write("GGUF", 0, "ascii");
   header.writeUInt32LE(version, 4);
   return Buffer.concat([header, Buffer.from(contents)]);
