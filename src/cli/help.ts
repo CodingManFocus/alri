@@ -40,6 +40,12 @@ Install options:
   --cmake-definition <NAME=VALUE>
                          Repeat an additional non-managed CMake definition
 
+Automatic llama.cpp backend selection:
+  Omitted/auto chooses a detected Metal, CUDA, ROCm, or Vulkan candidate when
+  managed support exists, otherwise CPU. Installation still verifies the exact
+  artifact and executable. ALRI never installs or modifies GPU drivers, CUDA,
+  ROCm, Vulkan, or system SDKs.
+
 SGLang/vLLM beta installs:
   Linux and NVIDIA GPUs only. ALRI creates an isolated managed venv and never
   modifies system Python, GPU drivers, or CUDA. Only auto/cuda backends and

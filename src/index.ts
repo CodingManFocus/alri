@@ -1,21 +1,15 @@
-export { AlriError, toAlriError } from "./domain/errors.js";
+export type * from "./api/alri.js";
 export {
-  isRuntimeName,
-  runtimeNames,
-  type RuntimeBackend,
-  type RuntimeDescriptor,
-  type RuntimeInstallRecord,
-  type RuntimeName,
-} from "./domain/runtime.js";
+  createOpenAiCompatibleClient,
+} from "./api/openAiCompatibleClient.js";
+export type * from "./api/openAiCompatibleClient.js";
+export type * from "./api/platformTypes.js";
+export { createAlri } from "./bootstrap/createAlri.js";
 export {
-  ensureAppPaths,
-  resolveAppPaths,
-  type AppPaths,
-  type AppPathOptions,
-} from "./infrastructure/appPaths.js";
-export {
-  getRuntimeDescriptor,
-  listRuntimeDescriptors,
-} from "./runtime/runtimeCatalog.js";
+  AlriError,
+  toAlriError,
+  type AlriErrorCode,
+  type AlriErrorOptions,
+} from "./domain/errors.js";
+export type { ModelRecord, ResolvedModel } from "./domain/model.js";
 export { packageVersion } from "./version.js";
-

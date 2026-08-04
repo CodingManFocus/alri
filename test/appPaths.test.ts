@@ -12,6 +12,21 @@ test("ALRI_HOME overrides platform defaults", () => {
 
   assert.equal(paths.rootDirectory, "/custom/alri");
   assert.equal(paths.runtimesDirectory, "/custom/alri/runtimes");
+  assert.equal(Object.isFrozen(paths), true);
+});
+
+test("rejects unsafe managed roots from the environment", () => {
+  for (const rootDirectory of ["/", " / ", "relative/alri", "/tmp/alri/"]) {
+    assert.throws(
+      () =>
+        resolveAppPaths({
+          environment: { ALRI_HOME: rootDirectory },
+          homeDirectory: "/home/developer",
+          platform: "linux",
+        }),
+      /managed root/u,
+    );
+  }
 });
 
 test("uses the XDG data directory on Linux", () => {
@@ -36,4 +51,3 @@ test("uses Application Support on macOS", () => {
     "/Users/developer/Library/Application Support/alri",
   );
 });
-

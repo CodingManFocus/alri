@@ -74,6 +74,15 @@ async function verifyPackage(rootDirectory) {
     consumerDirectory,
   );
   runCommand(process.execPath, ["verify.mjs"], consumerDirectory);
+  runCommand(
+    process.execPath,
+    [
+      join(projectRoot, "node_modules", "typescript", "bin", "tsc"),
+      "--project",
+      "tsconfig.json",
+    ],
+    consumerDirectory,
+  );
 
   process.stdout.write(
     `Verified ${packageDescription.filename} (${packageDescription.files.length} files).\n`,
@@ -275,6 +284,16 @@ async function writeConsumerFiles(consumerDirectory) {
     `${consumerVerificationSource.trim()}\n`,
     { encoding: "utf8", mode: 0o600 },
   );
+  await writeFile(
+    join(consumerDirectory, "consumer.ts"),
+    `${consumerTypeScriptSource.trim()}\n`,
+    { encoding: "utf8", mode: 0o600 },
+  );
+  await writeFile(
+    join(consumerDirectory, "tsconfig.json"),
+    `${JSON.stringify(consumerTypeScriptConfiguration, null, 2)}\n`,
+    { encoding: "utf8", mode: 0o600 },
+  );
 }
 
 const consumerVerificationSource = String.raw`
@@ -337,6 +356,57 @@ if (alri.packageVersion !== packageManifest.version) {
   throw new Error("packageVersion does not match the installed package manifest.");
 }
 `;
+
+const consumerTypeScriptSource = String.raw`
+import {
+  createAlri,
+  type AlriRuntimeInstallRequest,
+  type AlriServerStartRequest,
+  type OpenAiCompatibleChatRequest,
+} from "alri";
+
+const runtimeRequest: AlriRuntimeInstallRequest = {
+  runtime: "llama.cpp",
+  backend: "auto",
+};
+const serverRequest: AlriServerStartRequest = {
+  model: "hf://owner/repository/model.gguf?revision=main",
+  host: "127.0.0.1",
+  port: 8080,
+};
+const chatRequest: OpenAiCompatibleChatRequest = {
+  model: "model",
+  messages: [{ role: "user", content: "Hello" }],
+};
+
+// @ts-expect-error A Node-only package must not inject DOM globals.
+document.title = "ALRI must not add DOM types";
+
+async function consumePackage(): Promise<void> {
+  const alri = createAlri();
+  await alri.runtimes.ensure(runtimeRequest);
+  const server = await alri.servers.start(serverRequest);
+  await server.inference.chat(chatRequest);
+  await server.stop();
+}
+
+void consumePackage;
+`;
+
+const consumerTypeScriptConfiguration = {
+  compilerOptions: {
+    target: "ES2023",
+    module: "NodeNext",
+    moduleResolution: "NodeNext",
+    strict: true,
+    exactOptionalPropertyTypes: true,
+    lib: ["ES2023"],
+    noEmit: true,
+    skipLibCheck: false,
+    types: [],
+  },
+  include: ["consumer.ts"],
+};
 
 async function removeTemporaryRoot(rootDirectory) {
   const resolvedTemporaryDirectory = resolve(tmpdir());

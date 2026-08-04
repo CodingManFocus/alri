@@ -4,13 +4,15 @@ import test from "node:test";
 
 import {
   createOpenAiCompatibleClient,
+  type AlriAbortSignal,
   type OpenAiCompatibleFetch,
+  type OpenAiCompatibleFetchInit,
 } from "../src/api/openAiCompatibleClient.js";
 import { AlriError } from "../src/domain/errors.js";
 
 test("normalizes root and /v1 base URLs and sends bounded authenticated model requests", async () => {
   const requestedUrls: string[] = [];
-  let requestInit: RequestInit | undefined;
+  let requestInit: OpenAiCompatibleFetchInit | undefined;
   const fetchStub: OpenAiCompatibleFetch = async (input, init) => {
     requestedUrls.push(String(input));
     requestInit = init;
@@ -73,7 +75,7 @@ test("normalizes root and /v1 base URLs and sends bounded authenticated model re
 
 test("maps camelCase chat options to the non-streaming OpenAI wire format", async () => {
   let requestedUrl = "";
-  let requestInit: RequestInit | undefined;
+  let requestInit: OpenAiCompatibleFetchInit | undefined;
   const fetchStub: OpenAiCompatibleFetch = async (input, init) => {
     requestedUrl = String(input);
     requestInit = init;
@@ -250,6 +252,39 @@ test("rejects unsafe configuration and streaming before invoking fetch", async (
   assert.equal(fetchCount, 0);
 });
 
+test("rejects inherited client and chat properties", async () => {
+  assert.throws(
+    () =>
+      createOpenAiCompatibleClient(
+        Object.assign(Object.create({ apiKey: "inherited" }), {
+          baseUrl: "https://example.test",
+        }) as {
+          readonly baseUrl: string;
+        },
+      ),
+    /inherited property apiKey/u,
+  );
+
+  const client = createOpenAiCompatibleClient({
+    baseUrl: "https://example.test",
+    fetch: async () => Response.json({ object: "list", data: [] }),
+  });
+  await assert.rejects(
+    client.chat(
+      Object.assign(Object.create({ model: "inherited" }), {
+        messages: [{ role: "user", content: "hello" }],
+      }) as {
+        readonly model: string;
+        readonly messages: readonly [{
+          readonly role: "user";
+          readonly content: string;
+        }];
+      },
+    ),
+    /inherited property model/u,
+  );
+});
+
 test("refuses redirects without forwarding authorization", async () => {
   const calls: Array<{
     readonly url: string;
@@ -285,7 +320,7 @@ test("refuses redirects without forwarding authorization", async () => {
 test("preserves caller cancellation even when fetch ignores AbortSignal", async () => {
   const controller = new AbortController();
   const expectedReason = new Error("caller cancelled inference");
-  let requestSignal: AbortSignal | null | undefined;
+  let requestSignal: AlriAbortSignal | null | undefined;
   let notifyFetchStarted: () => void = () => undefined;
   const fetchStarted = new Promise<void>((resolvePromise) => {
     notifyFetchStarted = resolvePromise;

@@ -19,6 +19,29 @@ test("runs commands without a shell and captures output", async () => {
   assert.equal(result.stderr, "");
 });
 
+test("uses an injected base environment and allows bounded command overrides", async () => {
+  const runner = new CommandRunner({
+    environment: {
+      ...process.env,
+      ALRI_RUNNER_BASE: "base",
+      ALRI_RUNNER_OVERRIDE: "base",
+    },
+  });
+  const result = await runner.run({
+    executablePath: process.execPath,
+    arguments: [
+      "-e",
+      "process.stdout.write(JSON.stringify({ base: process.env.ALRI_RUNNER_BASE, override: process.env.ALRI_RUNNER_OVERRIDE }))",
+    ],
+    environment: { ALRI_RUNNER_OVERRIDE: "command" },
+  });
+
+  assert.deepEqual(JSON.parse(result.stdout), {
+    base: "base",
+    override: "command",
+  });
+});
+
 test("rejects commands that exceed their timeout", async () => {
   const runner = new CommandRunner();
 

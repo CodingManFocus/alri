@@ -1,20 +1,27 @@
 import { AlriError } from "../domain/errors.js";
-import {
-  createOpenAiCompatibleJsonTransport,
-  type OpenAiCompatibleFetch,
-} from "./openAiCompatibleHttp.js";
+import { createOpenAiCompatibleJsonTransport } from "./openAiCompatibleHttp.js";
+import type {
+  AlriAbortSignal,
+  AlriUrlLike,
+  OpenAiCompatibleFetch,
+} from "./platformTypes.js";
 
-export type { OpenAiCompatibleFetch } from "./openAiCompatibleHttp.js";
+export type {
+  AlriAbortSignal,
+  AlriUrlLike,
+  OpenAiCompatibleFetch,
+  OpenAiCompatibleFetchInit,
+} from "./platformTypes.js";
 
 export interface OpenAiCompatibleClientOptions {
-  readonly baseUrl: string | URL;
+  readonly baseUrl: string | AlriUrlLike;
   readonly apiKey?: string;
   readonly defaultTimeoutMilliseconds?: number;
   readonly fetch?: OpenAiCompatibleFetch;
 }
 
 export interface OpenAiCompatibleRequestOptions {
-  readonly signal?: AbortSignal;
+  readonly signal?: AlriAbortSignal;
   readonly timeoutMilliseconds?: number;
 }
 
@@ -532,6 +539,16 @@ function assertOnlyKeys(
   allowedKeys: ReadonlySet<string>,
   name: string,
 ): void {
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) {
+      throw invalidArgument(`${name} contains inherited property ${key}.`);
+    }
+  }
+  for (const key of allowedKeys) {
+    if (key in value && !Object.hasOwn(value, key)) {
+      throw invalidArgument(`${name} contains inherited property ${key}.`);
+    }
+  }
   const unexpected = Object.keys(value).find((key) => !allowedKeys.has(key));
   if (unexpected !== undefined) {
     throw invalidArgument(`${name} contains unsupported property ${unexpected}.`);

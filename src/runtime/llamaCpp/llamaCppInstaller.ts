@@ -55,6 +55,10 @@ export interface LlamaCppInstallRequest {
   readonly onProgress?: ProgressReporter;
 }
 
+export interface LlamaCppExistingInstallationVerificationRequest {
+  readonly signal?: AbortSignal;
+}
+
 interface ReleaseSource {
   getRelease(version?: string, signal?: AbortSignal): Promise<LlamaCppRelease>;
 }
@@ -133,6 +137,7 @@ export class LlamaCppInstaller {
         request,
       );
       if (existing !== undefined) {
+        await this.verifyExistingInstallation(existing, request);
         await this.installationStore.select(existing);
         return existing;
       }
@@ -183,6 +188,7 @@ export class LlamaCppInstaller {
         installDirectory,
       );
       if (existing !== undefined && request.reinstall !== true) {
+        await this.verifyExistingInstallation(existing, request);
         await this.installationStore.select(existing);
         return existing;
       }
@@ -271,6 +277,60 @@ export class LlamaCppInstaller {
     }
   }
 
+  public async verifyExistingInstallation(
+    installation: InstalledRuntime,
+    request: LlamaCppExistingInstallationVerificationRequest = {},
+  ): Promise<void> {
+    request.signal?.throwIfAborted();
+    const manifest = installation.manifest;
+    if (
+      manifest.runtime !== "llama.cpp" ||
+      manifest.platform !== this.platform ||
+      manifest.architecture !== this.architecture
+    ) {
+      throw invalidExistingInstallation(
+        installation,
+        `expected llama.cpp for ${this.platform}/${this.architecture}`,
+      );
+    }
+
+    const executableKey =
+      manifest.executables.llama === undefined ? "server" : "llama";
+    const declaredExecutable = manifest.executables[executableKey];
+    if (declaredExecutable === undefined) {
+      throw invalidExistingInstallation(
+        installation,
+        "the manifest declares neither llama nor llama-server",
+      );
+    }
+
+    let discoveredExecutables: Readonly<Record<string, string>>;
+    try {
+      discoveredExecutables = await this.installationVerifier.inspect(
+        installation.directory,
+        join(installation.directory, "files"),
+        request.signal === undefined ? {} : { signal: request.signal },
+      );
+    } catch (error) {
+      request.signal?.throwIfAborted();
+      throw new AlriError(
+        `Existing llama.cpp installation failed verification: ${installation.directory}`,
+        {
+          code: "stateInvalid",
+          cause: error,
+          hint: "Retry with reinstall enabled to replace the managed installation.",
+        },
+      );
+    }
+
+    if (discoveredExecutables[executableKey] !== declaredExecutable) {
+      throw invalidExistingInstallation(
+        installation,
+        `the declared ${executableKey} executable is missing or has moved`,
+      );
+    }
+  }
+
   private async downloadAndExtract(
     asset: VerifiedLlamaCppReleaseAsset,
     archivePath: string,
@@ -344,6 +404,19 @@ export class LlamaCppInstaller {
     );
   }
 
+}
+
+function invalidExistingInstallation(
+  installation: InstalledRuntime,
+  reason: string,
+): AlriError {
+  return new AlriError(
+    `Invalid existing llama.cpp installation at ${installation.directory}: ${reason}.`,
+    {
+      code: "stateInvalid",
+      hint: "Retry with reinstall enabled to replace the managed installation.",
+    },
+  );
 }
 
 function requireVerifiedReleaseAssets(

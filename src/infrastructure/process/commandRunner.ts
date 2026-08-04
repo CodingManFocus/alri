@@ -14,8 +14,17 @@ export interface CommandRunOptions {
   readonly terminationGraceMilliseconds?: number;
 }
 
+export interface CommandRunnerDependencies {
+  readonly environment?: NodeJS.ProcessEnv;
+}
+
 export class CommandRunner {
   private readonly processTreeTerminator = new ProcessTreeTerminator();
+  private readonly environment: NodeJS.ProcessEnv;
+
+  public constructor(dependencies: CommandRunnerDependencies = {}) {
+    this.environment = dependencies.environment ?? process.env;
+  }
 
   public async run(
     command: CommandSpec,
@@ -47,8 +56,8 @@ export class CommandRunner {
       const child = spawn(command.executablePath, [...command.arguments], {
         cwd: command.workingDirectory,
         env: command.environment
-          ? { ...process.env, ...command.environment }
-          : process.env,
+          ? { ...this.environment, ...command.environment }
+          : this.environment,
         detached: createsProcessGroup(process.platform),
         shell: false,
         stdio: ["ignore", "pipe", "pipe"],

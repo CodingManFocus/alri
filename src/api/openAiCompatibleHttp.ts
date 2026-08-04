@@ -1,16 +1,20 @@
 import { AlriError } from "../domain/errors.js";
-
-export type OpenAiCompatibleFetch = typeof globalThis.fetch;
+import type {
+  AlriAbortSignal,
+  AlriUrlLike,
+  OpenAiCompatibleFetch,
+  OpenAiCompatibleFetchInit,
+} from "./platformTypes.js";
 
 export interface OpenAiCompatibleTransportOptions {
-  readonly baseUrl: string | URL;
+  readonly baseUrl: string | AlriUrlLike;
   readonly apiKey?: string;
   readonly defaultTimeoutMilliseconds?: number;
   readonly fetch?: OpenAiCompatibleFetch;
 }
 
 export interface OpenAiCompatibleRequestOptions {
-  readonly signal?: AbortSignal;
+  readonly signal?: AlriAbortSignal;
   readonly timeoutMilliseconds?: number;
 }
 
@@ -48,8 +52,18 @@ export function createOpenAiCompatibleJsonTransport(
       ? defaultTimeoutMilliseconds
       : options.defaultTimeoutMilliseconds,
   );
-  const fetchFunction =
-    options.fetch === undefined ? globalThis.fetch : options.fetch;
+  const fetchFunction: OpenAiCompatibleFetch =
+    options.fetch === undefined
+      ? async (input, init) =>
+          await globalThis.fetch(input, {
+            method: init.method,
+            headers: init.headers,
+            redirect: init.redirect,
+            credentials: init.credentials,
+            signal: init.signal as unknown as AbortSignal,
+            ...(init.body === undefined ? {} : { body: init.body }),
+          })
+      : options.fetch;
   if (typeof fetchFunction !== "function") {
     throw new AlriError("A native fetch implementation is required.", {
       code: "invalidArguments",
@@ -78,17 +92,16 @@ export function createOpenAiCompatibleJsonTransport(
 
     try {
       throwIfAborted(lifetime.signal);
+      const fetchInit: OpenAiCompatibleFetchInit = {
+        method,
+        headers,
+        redirect: "manual",
+        credentials: "omit",
+        signal: lifetime.signal,
+        ...(serializedBody === undefined ? {} : { body: serializedBody }),
+      };
       response = requireResponse(
-        await lifetime.waitFor(
-          fetchFunction(endpoint, {
-            method,
-            headers,
-            redirect: "manual",
-            credentials: "omit",
-            signal: lifetime.signal,
-            ...(serializedBody === undefined ? {} : { body: serializedBody }),
-          }),
-        ),
+        await lifetime.waitFor(fetchFunction(endpoint.href, fetchInit)),
       );
       assertResponseWasNotRedirected(response, endpoint);
       assertHttpStatus(response);
@@ -131,7 +144,7 @@ export function createOpenAiCompatibleJsonTransport(
 
 class RequestLifetime {
   private readonly controller = new AbortController();
-  private readonly externalSignal: AbortSignal | undefined;
+  private readonly externalSignal: AlriAbortSignal | undefined;
   private readonly abortPromise: Promise<OperationOutcome<never>>;
   private readonly handleExternalAbort: () => void;
   private readonly handleInternalAbort: () => void;
@@ -140,7 +153,7 @@ class RequestLifetime {
   public readonly timeoutReason: AlriError;
 
   public constructor(
-    externalSignal: AbortSignal | undefined,
+    externalSignal: AlriAbortSignal | undefined,
     timeoutMilliseconds: number,
   ) {
     this.externalSignal = externalSignal;
@@ -239,7 +252,7 @@ class RequestLifetime {
   }
 }
 
-function normalizeBaseUrl(input: string | URL): URL {
+function normalizeBaseUrl(input: string | AlriUrlLike): URL {
   if (
     typeof input === "string" &&
     (input.length === 0 ||
@@ -251,7 +264,7 @@ function normalizeBaseUrl(input: string | URL): URL {
 
   let url: URL;
   try {
-    url = new URL(input instanceof URL ? input.href : input);
+    url = new URL(typeof input === "string" ? input : input.href);
   } catch (error) {
     throw new AlriError("baseUrl must be a valid absolute HTTP or HTTPS URL.", {
       code: "invalidArguments",
@@ -303,15 +316,15 @@ function normalizeApiKey(value: string | undefined): string | undefined {
 function createRequestHeaders(
   apiKey: string | undefined,
   hasJsonBody: boolean,
-): Headers {
-  const headers = new Headers({ accept: "application/json" });
+): Readonly<Record<string, string>> {
+  const headers: Record<string, string> = { accept: "application/json" };
   if (hasJsonBody) {
-    headers.set("content-type", "application/json");
+    headers["content-type"] = "application/json";
   }
   if (apiKey !== undefined) {
-    headers.set("authorization", `Bearer ${apiKey}`);
+    headers.authorization = `Bearer ${apiKey}`;
   }
-  return headers;
+  return Object.freeze(headers);
 }
 
 function serializeRequestBody(value: unknown): string {
@@ -348,14 +361,14 @@ function requireTimeout(name: string, value: unknown): number {
 
 function requireAbortSignal(
   value: unknown,
-): AbortSignal | undefined {
+): AlriAbortSignal | undefined {
   if (value === undefined) {
     return undefined;
   }
   if (typeof value !== "object" || value === null) {
     throw invalidArgument("signal must be an AbortSignal.");
   }
-  const signal = value as Partial<AbortSignal>;
+  const signal = value as Partial<AlriAbortSignal>;
   if (
     typeof signal.aborted !== "boolean" ||
     typeof signal.addEventListener !== "function" ||
@@ -363,7 +376,7 @@ function requireAbortSignal(
   ) {
     throw invalidArgument("signal must be an AbortSignal.");
   }
-  return value as AbortSignal;
+  return value as AlriAbortSignal;
 }
 
 function requireResponse(value: unknown): Response {
@@ -634,7 +647,7 @@ function sanitizeDiagnostic(value: string): string {
     .trim();
 }
 
-function abortReason(signal: AbortSignal): unknown {
+function abortReason(signal: AlriAbortSignal): unknown {
   return (
     signal.reason ??
     new AlriError("OpenAI-compatible request was cancelled.", {
@@ -643,7 +656,7 @@ function abortReason(signal: AbortSignal): unknown {
   );
 }
 
-function throwIfAborted(signal: AbortSignal): void {
+function throwIfAborted(signal: AlriAbortSignal): void {
   if (signal.aborted) {
     throw abortReason(signal);
   }

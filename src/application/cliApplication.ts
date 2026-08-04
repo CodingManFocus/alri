@@ -8,6 +8,7 @@ import {
 import { listRuntimeDescriptors } from "../runtime/runtimeCatalog.js";
 import type { LlamaCppInstaller } from "../runtime/llamaCpp/llamaCppInstaller.js";
 import type { LlamaCppSourceInstaller } from "../runtime/llamaCpp/llamaCppSourceInstaller.js";
+import type { LlamaCppAutoBackendSelector } from "../runtime/llamaCpp/llamaCppAutoBackendSelector.js";
 import { packageVersion } from "../version.js";
 import type { CliArguments } from "../cli/argumentParser.js";
 import { rootHelp } from "../cli/help.js";
@@ -24,6 +25,10 @@ import type { ServeCliCommand } from "./serveCliCommand.js";
 export interface CliApplicationServices {
   readonly llamaCppInstaller?: Pick<LlamaCppInstaller, "install">;
   readonly llamaCppSourceInstaller?: Pick<LlamaCppSourceInstaller, "install">;
+  readonly llamaCppAutoBackendSelector?: Pick<
+    LlamaCppAutoBackendSelector,
+    "select"
+  >;
   readonly pythonRuntimeManager?: Pick<PythonRuntimeManager, "install">;
   readonly installationStore?: RuntimeInstallationStore;
   readonly doctorService?: DoctorService;
@@ -309,10 +314,15 @@ export class CliApplication {
       this.services.llamaCppInstaller,
       "The llama.cpp prebuilt installer",
     );
-    return await withProcessCancellation(async (signal) =>
-      installer.install({
+    return await withProcessCancellation(async (signal) => {
+      const backend = await this.resolveLlamaCppBackend(
+        options.backend,
+        "prebuilt",
+        signal,
+      );
+      return await installer.install({
         version: options.version,
-        backend: options.backend,
+        backend,
         ...(options.cudaVersion === undefined
           ? {}
           : { cudaVersion: options.cudaVersion }),
@@ -322,8 +332,8 @@ export class CliApplication {
         reinstall: arguments_.getBoolean("reinstall"),
         signal,
         onProgress: (event) => this.progressRenderer.report(event),
-      }),
-    );
+      });
+    });
   }
 
   private async installLlamaCppSource(
@@ -362,10 +372,15 @@ export class CliApplication {
     );
     const gitExecutable = arguments_.getString("gitExecutable");
     const cmakeExecutable = arguments_.getString("cmakeExecutable");
-    return await withProcessCancellation(async (signal) =>
-      installer.install({
+    return await withProcessCancellation(async (signal) => {
+      const backend = await this.resolveLlamaCppBackend(
+        options.backend,
+        "source",
+        signal,
+      );
+      return await installer.install({
         tag: options.version,
-        backend: options.backend,
+        backend,
         ...(options.syclPrecision === undefined
           ? {}
           : { syclPrecision: options.syclPrecision as "fp32" | "fp16" }),
@@ -384,8 +399,30 @@ export class CliApplication {
         reinstall: arguments_.getBoolean("reinstall"),
         signal,
         onProgress: (event) => this.progressRenderer.report(event),
-      }),
+      });
+    });
+  }
+
+  private async resolveLlamaCppBackend(
+    backend: RuntimeBackend,
+    mode: "prebuilt" | "source",
+    signal: AbortSignal,
+  ): Promise<RuntimeBackend> {
+    if (backend !== "auto") {
+      return backend;
+    }
+    const selector = requireService(
+      this.services.llamaCppAutoBackendSelector,
+      "Automatic llama.cpp backend selection",
     );
+    signal.throwIfAborted();
+    const selection = await selector.select({ mode });
+    signal.throwIfAborted();
+    this.progressRenderer.report({
+      stage: "resolve",
+      message: selection.explanation,
+    });
+    return selection.backend;
   }
 
   private async installPythonRuntime(

@@ -1,5 +1,5 @@
 import { mkdir, readdir, readFile } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 
 import {
   createTargetKey,
@@ -8,7 +8,7 @@ import {
   type RuntimeInstallTarget,
 } from "../domain/installation.js";
 import { AlriError } from "../domain/errors.js";
-import type { RuntimeName } from "../domain/runtime.js";
+import { isRuntimeName, type RuntimeName } from "../domain/runtime.js";
 import type { AppPaths } from "./appPaths.js";
 import { FileLock } from "./fileLock.js";
 import { JsonFileStore } from "./jsonFileStore.js";
@@ -34,7 +34,7 @@ export interface RuntimeInstallationStoreDependencies {
 }
 
 export class RuntimeInstallationStore {
-  private readonly selectionStore: JsonFileStore<RuntimeSelections>;
+  private readonly selectionStore: JsonFileStore<unknown>;
   private readonly acquireSelectionLock: (
     lockPath: string,
   ) => Promise<RuntimeSelectionLock>;
@@ -43,7 +43,7 @@ export class RuntimeInstallationStore {
     private readonly paths: AppPaths,
     dependencies: RuntimeInstallationStoreDependencies = {},
   ) {
-    this.selectionStore = new JsonFileStore<RuntimeSelections>(
+    this.selectionStore = new JsonFileStore<unknown>(
       join(paths.stateDirectory, "runtimeSelections.json"),
     );
     this.acquireSelectionLock =
@@ -77,6 +77,7 @@ export class RuntimeInstallationStore {
   }
 
   public async list(runtime?: RuntimeName): Promise<readonly InstalledRuntime[]> {
+    validateRuntimeName(runtime);
     const runtimeDirectories = runtime
       ? [runtime]
       : await readDirectoryNames(this.paths.runtimesDirectory);
@@ -90,11 +91,14 @@ export class RuntimeInstallationStore {
         const targets = await readDirectoryNames(targetRoot);
         for (const target of targets) {
           const installation = await this.readInstallation(join(targetRoot, target));
-          if (
-            installation !== undefined &&
-            (runtime === undefined || installation.manifest.runtime === runtime)
-          ) {
-            installations.push(installation);
+          if (installation !== undefined) {
+            this.assertCanonicalInstallation(installation);
+            if (
+              runtime === undefined ||
+              installation.manifest.runtime === runtime
+            ) {
+              installations.push(installation);
+            }
           }
         }
       }
@@ -106,13 +110,15 @@ export class RuntimeInstallationStore {
   }
 
   public async select(installation: InstalledRuntime): Promise<void> {
+    this.assertCanonicalInstallation(installation);
     const relativeManifestPath = relative(
       this.paths.runtimesDirectory,
       join(installation.directory, "manifest.json"),
     );
-    if (!isSafeRelativePath(relativeManifestPath)) {
-      throw new Error("Installation is outside the managed runtimes directory.");
-    }
+    const validatedManifestPath = parseSelectionManifestPath(
+      relativeManifestPath,
+      installation.manifest.runtime,
+    );
 
     await mkdir(this.paths.stateDirectory, { recursive: true });
     const lock = await this.acquireSelectionLock(
@@ -121,15 +127,12 @@ export class RuntimeInstallationStore {
     let operationFailed = false;
     let operationError: unknown;
     try {
-      const current = await this.selectionStore.read({
-        schemaVersion: 1,
-        selections: {},
-      });
+      const current = await this.readSelections();
       await this.selectionStore.write({
         schemaVersion: 1,
         selections: {
           ...current.selections,
-          [installation.manifest.runtime]: relativeManifestPath,
+          [installation.manifest.runtime]: validatedManifestPath,
         },
       });
     } catch (error) {
@@ -168,19 +171,11 @@ export class RuntimeInstallationStore {
   public async getSelected(
     runtime: RuntimeName,
   ): Promise<InstalledRuntime | undefined> {
-    const state = await this.selectionStore.read({
-      schemaVersion: 1,
-      selections: {},
-    });
-    if (state.schemaVersion !== 1) {
-      return undefined;
-    }
+    validateRuntimeName(runtime);
+    const state = await this.readSelections();
 
     const relativeManifestPath = state.selections[runtime];
-    if (
-      relativeManifestPath === undefined ||
-      !isSafeRelativePath(relativeManifestPath)
-    ) {
+    if (relativeManifestPath === undefined) {
       return undefined;
     }
 
@@ -189,7 +184,64 @@ export class RuntimeInstallationStore {
       relativeManifestPath,
     );
     const directory = resolve(manifestPath, "..");
-    return this.readInstallation(directory);
+    const installation = await this.readInstallation(directory);
+    if (
+      installation !== undefined &&
+      installation.manifest.runtime !== runtime
+    ) {
+      throw new AlriError(
+        `The selected ${runtime} state points to a ${installation.manifest.runtime} installation.`,
+        {
+          code: "stateInvalid",
+          hint: `Reinstall or reselect ${runtime} to repair runtimeSelections.json.`,
+        },
+      );
+    }
+    if (installation !== undefined) {
+      this.assertCanonicalInstallation(installation);
+    }
+    return installation;
+  }
+
+  private async readSelections(): Promise<RuntimeSelections> {
+    const value = await this.selectionStore.read({
+      schemaVersion: 1,
+      selections: {},
+    });
+    return parseRuntimeSelections(value);
+  }
+
+  private assertCanonicalInstallation(installation: InstalledRuntime): void {
+    const manifest = installation.manifest;
+    const target: RuntimeInstallTarget = {
+      runtime: manifest.runtime,
+      version: manifest.version,
+      backend: manifest.backend,
+      ...(manifest.variant === undefined
+        ? {}
+        : { variant: manifest.variant }),
+      platform: manifest.platform,
+      architecture: manifest.architecture,
+    };
+    const expectedDirectory = this.getInstallationDirectory(target);
+    if (resolve(installation.directory) !== resolve(expectedDirectory)) {
+      throw new AlriError(
+        `Runtime manifest is outside its canonical installation directory: ${installation.directory}`,
+        {
+          code: "stateInvalid",
+          hint: "Move or reinstall the runtime under its version and target directory before selecting it.",
+        },
+      );
+    }
+  }
+}
+
+function validateRuntimeName(runtime: RuntimeName | undefined): void {
+  if (runtime !== undefined && !isRuntimeName(runtime)) {
+    throw new AlriError(`Unsupported runtime: ${String(runtime)}`, {
+      code: "unsupportedRuntime",
+      hint: "Choose llama.cpp, sglang, or vllm.",
+    });
   }
 }
 
@@ -205,12 +257,75 @@ async function readDirectoryNames(directory: string): Promise<readonly string[]>
   }
 }
 
-function isSafeRelativePath(value: string): boolean {
+function parseRuntimeSelections(value: unknown): RuntimeSelections {
+  if (!isRecord(value)) {
+    throw invalidRuntimeSelections("expected an object");
+  }
+  const keys = Object.keys(value);
+  if (
+    keys.length !== 2 ||
+    !keys.includes("schemaVersion") ||
+    !keys.includes("selections") ||
+    value.schemaVersion !== 1 ||
+    !isRecord(value.selections)
+  ) {
+    throw invalidRuntimeSelections(
+      "expected schemaVersion 1 and a selections object",
+    );
+  }
+
+  const selections: Partial<Record<RuntimeName, string>> = {};
+  for (const [runtime, manifestPath] of Object.entries(value.selections)) {
+    if (!isRuntimeName(runtime)) {
+      throw invalidRuntimeSelections(`unsupported runtime key ${runtime}`);
+    }
+    selections[runtime] = parseSelectionManifestPath(manifestPath, runtime);
+  }
+  return { schemaVersion: 1, selections };
+}
+
+function parseSelectionManifestPath(
+  value: unknown,
+  runtime: RuntimeName,
+): string {
+  if (typeof value !== "string") {
+    throw invalidRuntimeSelections(
+      `selection for ${runtime} must be a relative manifest path`,
+    );
+  }
+  const segments = value.split(/[\\/]/u);
+  if (
+    segments.length !== 4 ||
+    segments[0] !== runtime ||
+    !isSafeManagedPathSegment(segments[1]) ||
+    !isSafeManagedPathSegment(segments[2]) ||
+    segments[3] !== "manifest.json"
+  ) {
+    throw invalidRuntimeSelections(
+      `selection for ${runtime} must match ${runtime}/<version>/<target>/manifest.json`,
+    );
+  }
+  return join(segments[0], segments[1], segments[2], segments[3]);
+}
+
+function isSafeManagedPathSegment(value: string | undefined): value is string {
   return (
-    !isAbsolute(value) &&
-    value !== ".." &&
-    !value.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`)
+    typeof value === "string" &&
+    /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u.test(value) &&
+    value !== "." &&
+    value !== ".."
   );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function invalidRuntimeSelections(reason: string): AlriError {
+  return new AlriError(`Invalid runtime selection state: ${reason}.`, {
+    code: "stateInvalid",
+    hint: "Move runtimeSelections.json aside, then reinstall or reselect the runtime.",
+  });
 }
 
 function isNodeError(error: unknown): error is NodeJS.ErrnoException {

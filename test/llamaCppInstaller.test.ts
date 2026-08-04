@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -32,6 +32,7 @@ test("installs, verifies, records, and selects llama.cpp atomically", async () =
   const paths = resolveAppPaths({ environment: { ALRI_HOME: rootDirectory } });
   const store = new RuntimeInstallationStore(paths);
   let downloadCount = 0;
+  let verificationCount = 0;
   const installer = new LlamaCppInstaller({
     paths,
     installationStore: store,
@@ -62,12 +63,15 @@ test("installs, verifies, records, and selects llama.cpp atomically", async () =
       );
     },
     commandExecutor: {
-      run: async () => ({
-        exitCode: 0,
-        signal: null,
-        stdout: "version b10000",
-        stderr: "",
-      }),
+      run: async () => {
+        verificationCount += 1;
+        return {
+          exitCode: 0,
+          signal: null,
+          stdout: "version b10000",
+          stderr: "",
+        };
+      },
     },
   });
 
@@ -84,6 +88,17 @@ test("installs, verifies, records, and selects llama.cpp atomically", async () =
 
   const repeated = await installer.install();
   assert.equal(repeated.directory, installed.directory);
+  assert.equal(downloadCount, 1);
+  assert.equal(verificationCount, 2);
+
+  const serverExecutable = installed.manifest.executables.server;
+  assert.ok(serverExecutable);
+  await rm(join(installed.directory, ...serverExecutable.split("/")));
+  await assert.rejects(
+    installer.install(),
+    (error: unknown) =>
+      error instanceof AlriError && error.code === "stateInvalid",
+  );
   assert.equal(downloadCount, 1);
 });
 

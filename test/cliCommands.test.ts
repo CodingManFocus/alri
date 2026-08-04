@@ -13,6 +13,7 @@ import type { RuntimeInstallManifest } from "../src/domain/installation.js";
 import type { ModelRecord, ResolvedModel } from "../src/domain/model.js";
 import type { CommandSpec } from "../src/domain/process.js";
 import type { LlamaCppForegroundServerRequest } from "../src/application/foregroundServer.js";
+import type { LlamaCppInstallRequest } from "../src/runtime/llamaCpp/llamaCppInstaller.js";
 import type { LlamaCppSourceInstallRequest } from "../src/runtime/llamaCpp/llamaCppSourceInstaller.js";
 import type { ManagedPythonRuntimeInstallRequest } from "../src/application/pythonRuntimeManager.js";
 
@@ -256,6 +257,53 @@ test("preserves Ctrl-C as exit 130 for a raw llama.cpp tool", async () => {
       error instanceof AlriError &&
       error.code === "cancelled" &&
       error.exitCode === 130,
+  );
+});
+
+test("resolves the default llama.cpp backend before prebuilt installation", async () => {
+  const capture = createOutputCapture();
+  let installRequest: LlamaCppInstallRequest | undefined;
+  const selectionRequests: Array<{ readonly mode: "prebuilt" | "source" }> = [];
+  const installation = {
+    directory: "/runtime/prebuilt",
+    manifest: {
+      ...createManifest({ llama: "files/llama" }),
+      backend: "vulkan" as const,
+    },
+  };
+  const application = new CliApplication(capture.output, {
+    llamaCppAutoBackendSelector: {
+      select: async (request) => {
+        selectionRequests.push(request);
+        return {
+          mode: request.mode,
+          platform: "linux",
+          architecture: "x64",
+          backend: "vulkan",
+          reason: "vulkanDetected",
+          explanation: "Selected Vulkan from the CLI regression test.",
+          probes: [],
+        };
+      },
+    },
+    llamaCppInstaller: {
+      install: async (request) => {
+        installRequest = request;
+        return installation;
+      },
+    },
+  });
+
+  await application.run(parseArguments(["install", "llama.cpp"]));
+
+  assert.deepEqual(selectionRequests, [{ mode: "prebuilt" }]);
+  assert.ok(installRequest);
+  assert.equal(installRequest.version, "latest");
+  assert.equal(installRequest.backend, "vulkan");
+  assert.ok(installRequest.signal instanceof AbortSignal);
+  assert.match(
+    capture.stderr(),
+    /Selected Vulkan from the CLI regression test\./u,
   );
 });
 

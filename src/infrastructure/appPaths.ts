@@ -1,6 +1,8 @@
 import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, parse, resolve } from "node:path";
+
+import { AlriError } from "../domain/errors.js";
 
 export interface AppPaths {
   readonly rootDirectory: string;
@@ -21,19 +23,21 @@ export function resolveAppPaths(options: AppPathOptions = {}): AppPaths {
   const environment = options.environment ?? process.env;
   const homeDirectory = options.homeDirectory ?? homedir();
   const platform = options.platform ?? process.platform;
-  const configuredRoot = environment.ALRI_HOME?.trim();
-  const rootDirectory = configuredRoot
-    ? configuredRoot
-    : getDefaultRootDirectory(platform, homeDirectory, environment);
+  const configuredRoot = environment.ALRI_HOME;
+  const rootDirectory = requireManagedRootDirectory(
+    configuredRoot === undefined || configuredRoot.length === 0
+      ? getDefaultRootDirectory(platform, homeDirectory, environment)
+      : configuredRoot,
+  );
 
-  return {
+  return Object.freeze({
     rootDirectory,
     runtimesDirectory: join(rootDirectory, "runtimes"),
     modelsDirectory: join(rootDirectory, "models"),
     logsDirectory: join(rootDirectory, "logs"),
     stateDirectory: join(rootDirectory, "state"),
     temporaryDirectory: join(rootDirectory, "tmp"),
-  };
+  });
 }
 
 export async function ensureAppPaths(paths: AppPaths): Promise<void> {
@@ -67,3 +71,22 @@ function getDefaultRootDirectory(
   );
 }
 
+function requireManagedRootDirectory(value: string): string {
+  if (
+    value.length === 0 ||
+    value !== value.trim() ||
+    /[\u0000-\u001f\u007f-\u009f]/u.test(value) ||
+    !isAbsolute(value) ||
+    resolve(value) !== value ||
+    parse(value).root === value
+  ) {
+    throw new AlriError(
+      "The ALRI managed root must be a normalized absolute path below a filesystem root.",
+      {
+        code: "invalidArguments",
+        hint: "Set ALRI_HOME to a dedicated absolute directory, not a filesystem root.",
+      },
+    );
+  }
+  return value;
+}
