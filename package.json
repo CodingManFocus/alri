@@ -1,0 +1,35 @@
+{
+  "name": "alri",
+  "version": "0.1.0",
+  "description": "Auto LLM Runtime Installer",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "alri": "./dist/src/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    }
+  },
+  "files": [
+    "dist/src",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsc --project tsconfig.json",
+    "check": "tsc --project tsconfig.json --noEmit",
+    "clean": "node --run clean:dist",
+    "clean:dist": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "start": "node ./dist/src/cli.js",
+    "test": "npm run build && node ./scripts/runTests.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.0"
+  }
+}
