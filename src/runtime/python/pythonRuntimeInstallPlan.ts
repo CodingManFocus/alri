@@ -119,9 +119,10 @@ function requireManagedVirtualEnvironmentDirectory(
 }
 
 export function requireExactPackageVersion(value: string): string {
-  const version = value.trim();
   if (
-    !/^\d[a-zA-Z0-9]*(?:[._+-][a-zA-Z0-9]+)*$/u.test(version)
+    value !== value.trim() ||
+    /[\u0000-\u001f\u007f-\u009f]/u.test(value) ||
+    !/^\d[a-zA-Z0-9]*(?:[._+-][a-zA-Z0-9]+)*$/u.test(value)
   ) {
     throw new AlriError(`Package version must be exact: ${value}`, {
       code: "invalidArguments",
@@ -129,7 +130,7 @@ export function requireExactPackageVersion(value: string): string {
     });
   }
 
-  return version;
+  return value;
 }
 
 function shellFreeCommand(

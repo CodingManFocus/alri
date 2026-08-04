@@ -667,6 +667,14 @@ test("rejects non-Linux hosts and non-exact versions before probing", async () =
     (error: unknown) =>
       error instanceof AlriError && error.code === "invalidArguments",
   );
+  await assert.rejects(
+    linuxInstaller.install({
+      installationDirectory: "/managed/vllm",
+      packageVersion: " 0.26.0",
+    }),
+    (error: unknown) =>
+      error instanceof AlriError && error.code === "invalidArguments",
+  );
   assert.equal(commandExecutor.commands.length, 0);
 });
 
