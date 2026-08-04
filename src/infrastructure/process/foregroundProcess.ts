@@ -1,0 +1,160 @@
+import { spawn } from "node:child_process";
+
+import { AlriError } from "../../domain/errors.js";
+import type { CommandSpec } from "../../domain/process.js";
+
+export interface ForegroundProcessExit {
+  readonly exitCode: number | null;
+  readonly signal: NodeJS.Signals | null;
+}
+
+export interface ForegroundProcessHandle {
+  readonly exit: Promise<ForegroundProcessExit>;
+  terminate(signal?: NodeJS.Signals): boolean;
+}
+
+export interface ForegroundChildProcess {
+  once(event: "error", listener: (error: Error) => void): this;
+  once(
+    event: "exit",
+    listener: (
+      exitCode: number | null,
+      signal: NodeJS.Signals | null,
+    ) => void,
+  ): this;
+  kill(signal?: NodeJS.Signals): boolean;
+}
+
+export interface ForegroundSpawnOptions {
+  readonly cwd?: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly shell: false;
+  readonly stdio: "inherit";
+  readonly windowsHide: true;
+}
+
+export type ForegroundSpawn = (
+  executablePath: string,
+  arguments_: readonly string[],
+  options: ForegroundSpawnOptions,
+) => ForegroundChildProcess;
+
+export interface ProcessSignalSource {
+  on(signal: NodeJS.Signals, listener: () => void): unknown;
+  removeListener(signal: NodeJS.Signals, listener: () => void): unknown;
+}
+
+export interface ForegroundProcessDependencies {
+  readonly spawnProcess?: ForegroundSpawn;
+  readonly signalSource?: ProcessSignalSource;
+  readonly environment?: NodeJS.ProcessEnv;
+}
+
+const forwardedSignals = ["SIGINT", "SIGTERM"] as const;
+
+export class ForegroundProcess {
+  private readonly spawnProcess: ForegroundSpawn;
+  private readonly signalSource: ProcessSignalSource;
+  private readonly environment: NodeJS.ProcessEnv;
+
+  public constructor(dependencies: ForegroundProcessDependencies = {}) {
+    this.spawnProcess = dependencies.spawnProcess ?? defaultSpawn;
+    this.signalSource = dependencies.signalSource ?? process;
+    this.environment = dependencies.environment ?? process.env;
+  }
+
+  public start(command: CommandSpec): ForegroundProcessHandle {
+    let child: ForegroundChildProcess;
+    try {
+      child = this.spawnProcess(
+        command.executablePath,
+        [...command.arguments],
+        {
+          ...(command.workingDirectory === undefined
+            ? {}
+            : { cwd: command.workingDirectory }),
+          env:
+            command.environment === undefined
+              ? this.environment
+              : { ...this.environment, ...command.environment },
+          shell: false,
+          stdio: "inherit",
+          windowsHide: true,
+        },
+      );
+    } catch (error) {
+      throw startError(command.executablePath, error);
+    }
+
+    let completed = false;
+    let signalForwarded = false;
+    let resolveExit: (result: ForegroundProcessExit) => void = () => undefined;
+    let rejectExit: (error: unknown) => void = () => undefined;
+    const exit = new Promise<ForegroundProcessExit>((resolvePromise, rejectPromise) => {
+      resolveExit = resolvePromise;
+      rejectExit = rejectPromise;
+    });
+
+    const signalListeners = new Map<NodeJS.Signals, () => void>();
+    const removeSignalListeners = (): void => {
+      for (const [signal, listener] of signalListeners) {
+        this.signalSource.removeListener(signal, listener);
+      }
+      signalListeners.clear();
+    };
+    const terminate = (signal: NodeJS.Signals = "SIGTERM"): boolean => {
+      if (completed || signalForwarded) {
+        return false;
+      }
+      signalForwarded = true;
+      try {
+        return child.kill(signal);
+      } catch {
+        return false;
+      }
+    };
+
+    child.once("error", (error) => {
+      if (completed) {
+        return;
+      }
+      completed = true;
+      removeSignalListeners();
+      rejectExit(startError(command.executablePath, error));
+    });
+    child.once("exit", (exitCode, signal) => {
+      if (completed) {
+        return;
+      }
+      completed = true;
+      removeSignalListeners();
+      resolveExit({ exitCode, signal });
+    });
+
+    for (const signal of forwardedSignals) {
+      const listener = (): void => {
+        terminate(signal);
+      };
+      signalListeners.set(signal, listener);
+      this.signalSource.on(signal, listener);
+    }
+
+    return { exit, terminate };
+  }
+}
+
+function defaultSpawn(
+  executablePath: string,
+  arguments_: readonly string[],
+  options: ForegroundSpawnOptions,
+): ForegroundChildProcess {
+  return spawn(executablePath, [...arguments_], options);
+}
+
+function startError(executablePath: string, error: unknown): AlriError {
+  const detail = error instanceof Error ? error.message : String(error);
+  return new AlriError(`Unable to start ${executablePath}: ${detail}`, {
+    code: "serverStartFailed",
+    cause: error,
+  });
+}
