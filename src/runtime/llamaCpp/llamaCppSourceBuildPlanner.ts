@@ -20,16 +20,22 @@ export interface LlamaCppSourceBuildRequest {
   readonly cmakeExecutable?: string;
 }
 
+export interface LlamaCppSourceCommandSpec extends CommandSpec {
+  readonly shell: false;
+}
+
 export interface LlamaCppSourceBuildPlan {
   readonly resolvedBackend: Exclude<RuntimeBackend, "auto">;
-  readonly cloneCommand: CommandSpec;
-  readonly revisionCommand: CommandSpec;
-  readonly configureCommand: CommandSpec;
-  readonly buildCommand: CommandSpec;
+  readonly cloneCommand: LlamaCppSourceCommandSpec;
+  readonly revisionCommand: LlamaCppSourceCommandSpec;
+  readonly tagRevisionCommand: LlamaCppSourceCommandSpec;
+  readonly configureCommand: LlamaCppSourceCommandSpec;
+  readonly buildCommand: LlamaCppSourceCommandSpec;
   readonly binarySearchDirectories: readonly string[];
 }
 
-const repositoryUrl = "https://github.com/ggml-org/llama.cpp.git";
+export const llamaCppRepositoryUrl =
+  "https://github.com/ggml-org/llama.cpp.git";
 const protectedDefinitions = new Set([
   "CMAKE_BUILD_TYPE",
   "GGML_CUDA",
@@ -69,14 +75,26 @@ export function createLlamaCppSourceBuildPlan(
         "--branch",
         request.tag,
         "--single-branch",
-        repositoryUrl,
+        llamaCppRepositoryUrl,
         request.sourceDirectory,
       ],
+      shell: false,
     },
     revisionCommand: {
       executablePath: gitExecutable,
       arguments: ["rev-parse", "HEAD"],
       workingDirectory: request.sourceDirectory,
+      shell: false,
+    },
+    tagRevisionCommand: {
+      executablePath: gitExecutable,
+      arguments: [
+        "rev-parse",
+        "--verify",
+        `refs/tags/${request.tag}^{commit}`,
+      ],
+      workingDirectory: request.sourceDirectory,
+      shell: false,
     },
     configureCommand: {
       executablePath: cmakeExecutable,
@@ -89,6 +107,7 @@ export function createLlamaCppSourceBuildPlan(
           .sort(([left], [right]) => left.localeCompare(right, "en"))
           .map(([name, value]) => `-D${name}=${formatDefinitionValue(value)}`),
       ],
+      shell: false,
     },
     buildCommand: {
       executablePath: cmakeExecutable,
@@ -105,6 +124,7 @@ export function createLlamaCppSourceBuildPlan(
         "--parallel",
         String(jobs),
       ],
+      shell: false,
     },
     binarySearchDirectories: [
       join(request.buildDirectory, "bin", "Release"),

@@ -1,15 +1,12 @@
 import { randomUUID } from "node:crypto";
 import {
-  chmod,
   lstat,
   mkdir,
-  readdir,
   rename,
   rm,
-  stat,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, join, relative } from "node:path";
+import { dirname, join } from "node:path";
 
 import { AlriError } from "../../domain/errors.js";
 import type {
@@ -17,7 +14,6 @@ import type {
   RuntimeInstallManifest,
   RuntimeInstallTarget,
 } from "../../domain/installation.js";
-import type { CommandResult, CommandSpec } from "../../domain/process.js";
 import {
   silentProgressReporter,
   type ProgressReporter,
@@ -34,6 +30,10 @@ import type { InstalledRuntime } from "../../infrastructure/runtimeInstallationS
 import { RuntimeInstallationStore } from "../../infrastructure/runtimeInstallationStore.js";
 import { packageVersion } from "../../version.js";
 import { resolveLlamaCppArtifacts } from "./llamaCppArtifactResolver.js";
+import {
+  LlamaCppInstallationVerifier,
+  type LlamaCppCommandExecutor,
+} from "./llamaCppInstallationVerifier.js";
 import type {
   LlamaCppArtifactResolution,
   LlamaCppArtifactTarget,
@@ -63,20 +63,17 @@ interface FileDownloader {
   ): Promise<DownloadResult>;
 }
 
-interface CommandExecutor {
-  run(command: CommandSpec): Promise<CommandResult>;
-}
-
 export interface LlamaCppInstallerDependencies {
   readonly paths: AppPaths;
   readonly releaseSource: ReleaseSource;
   readonly downloader: FileDownloader;
-  readonly commandExecutor: CommandExecutor;
+  readonly commandExecutor: LlamaCppCommandExecutor;
   readonly extractArchive: (
     archivePath: string,
     destinationDirectory: string,
   ) => Promise<void>;
   readonly installationStore?: RuntimeInstallationStore;
+  readonly installationVerifier?: LlamaCppInstallationVerifier;
   readonly resolveArtifacts?: (
     release: LlamaCppRelease,
     target: LlamaCppArtifactTarget,
@@ -97,6 +94,7 @@ export class LlamaCppInstaller {
   private readonly architecture: NodeJS.Architecture;
   private readonly now: () => Date;
   private readonly createId: () => string;
+  private readonly installationVerifier: LlamaCppInstallationVerifier;
 
   public constructor(private readonly dependencies: LlamaCppInstallerDependencies) {
     this.installationStore =
@@ -108,6 +106,12 @@ export class LlamaCppInstaller {
     this.architecture = dependencies.architecture ?? process.arch;
     this.now = dependencies.now ?? (() => new Date());
     this.createId = dependencies.createId ?? randomUUID;
+    this.installationVerifier =
+      dependencies.installationVerifier ??
+      new LlamaCppInstallationVerifier(
+        dependencies.commandExecutor,
+        this.platform,
+      );
   }
 
   public async install(
@@ -220,15 +224,15 @@ export class LlamaCppInstaller {
         }
 
         await rm(downloadsDirectory, { recursive: true, force: true });
-        const executables = await discoverLlamaExecutables(
+        const executables = await this.installationVerifier.inspect(
           stagingDirectory,
           filesDirectory,
-          this.platform,
-        );
-        await this.verifyInstallation(
-          stagingDirectory,
-          executables,
-          onProgress,
+          {
+            ...(request.signal === undefined
+              ? {}
+              : { signal: request.signal }),
+            onProgress,
+          },
         );
 
         const manifest: RuntimeInstallManifest = {
@@ -349,42 +353,6 @@ export class LlamaCppInstaller {
     );
   }
 
-  private async verifyInstallation(
-    installationDirectory: string,
-    executables: Readonly<Record<string, string>>,
-    onProgress: ProgressReporter,
-  ): Promise<void> {
-    const relativeExecutable = executables.llama ?? executables.server;
-    if (relativeExecutable === undefined) {
-      throw new AlriError(
-        "The llama.cpp archive does not contain llama or llama-server.",
-        {
-          code: "runtimeInstallFailed",
-          hint: "The upstream release artifact may have changed layout.",
-        },
-      );
-    }
-
-    const executablePath = join(
-      installationDirectory,
-      ...relativeExecutable.split("/"),
-    );
-    onProgress({ stage: "verify", message: `Verifying ${basename(executablePath)}.` });
-    const result = await this.dependencies.commandExecutor.run({
-      executablePath,
-      arguments: ["--version"],
-      workingDirectory: dirname(executablePath),
-    });
-    if (result.exitCode !== 0) {
-      throw new AlriError(
-        `${basename(executablePath)} --version exited with code ${result.exitCode ?? "unknown"}.`,
-        {
-          code: "runtimeInstallFailed",
-          hint: result.stderr.trim() || "Check platform and accelerator compatibility.",
-        },
-      );
-    }
-  }
 }
 
 function createArtifactTarget(
@@ -420,64 +388,6 @@ function resolveArtifactVariant(
     return target.syclPrecision ?? "fp32";
   }
   return undefined;
-}
-
-async function discoverLlamaExecutables(
-  installationDirectory: string,
-  filesDirectory: string,
-  platform: NodeJS.Platform,
-): Promise<Readonly<Record<string, string>>> {
-  const candidates = await walkFiles(filesDirectory);
-  const executableSuffix = platform === "win32" ? ".exe" : "";
-  const matches = candidates
-    .filter((filePath) => {
-      const name = basename(filePath).toLowerCase();
-      return (
-        name === `llama${executableSuffix}` ||
-        (name.startsWith("llama-") && name.endsWith(executableSuffix))
-      );
-    })
-    .sort((left, right) => {
-      const depthDifference = left.split(/[\\/]/u).length - right.split(/[\\/]/u).length;
-      return depthDifference || left.localeCompare(right, "en");
-    });
-  const executables: Record<string, string> = {};
-
-  for (const filePath of matches) {
-    const fileName = basename(filePath).replace(/\.exe$/iu, "");
-    const key = fileName === "llama" ? "llama" : fileName.slice("llama-".length);
-    if (executables[key] !== undefined) {
-      continue;
-    }
-    if (platform !== "win32") {
-      const fileStats = await stat(filePath);
-      await chmod(filePath, fileStats.mode | 0o111);
-    }
-    executables[key] = relative(installationDirectory, filePath)
-      .split(/[\\/]/u)
-      .join("/");
-  }
-
-  return executables;
-}
-
-async function walkFiles(directory: string): Promise<readonly string[]> {
-  const entries = await readdir(directory, { withFileTypes: true });
-  const files: string[] = [];
-  for (const entry of entries) {
-    const entryPath = join(directory, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...(await walkFiles(entryPath)));
-    } else if (entry.isFile()) {
-      files.push(entryPath);
-    } else if (entry.isSymbolicLink()) {
-      const targetStats = await stat(entryPath);
-      if (targetStats.isFile()) {
-        files.push(entryPath);
-      }
-    }
-  }
-  return files;
 }
 
 async function replaceDirectoryAtomically(

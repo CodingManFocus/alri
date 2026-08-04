@@ -15,6 +15,15 @@ test("plans a pinned Linux CUDA source build without a shell", () => {
   });
 
   assert.equal(plan.resolvedBackend, "cuda");
+  assert.ok(
+    [
+      plan.cloneCommand,
+      plan.revisionCommand,
+      plan.tagRevisionCommand,
+      plan.configureCommand,
+      plan.buildCommand,
+    ].every((command) => command.shell === false),
+  );
   assert.deepEqual(plan.cloneCommand.arguments.slice(0, 6), [
     "clone",
     "--filter=blob:none",
@@ -26,6 +35,11 @@ test("plans a pinned Linux CUDA source build without a shell", () => {
   assert.ok(plan.configureCommand.arguments.includes("-DGGML_CUDA=ON"));
   assert.ok(plan.configureCommand.arguments.includes("-DGGML_NATIVE=OFF"));
   assert.deepEqual(plan.buildCommand.arguments.slice(-2), ["--parallel", "4"]);
+  assert.deepEqual(plan.tagRevisionCommand.arguments, [
+    "rev-parse",
+    "--verify",
+    "refs/tags/b10250^{commit}",
+  ]);
 });
 
 test("plans deterministic SYCL precision and macOS CPU settings", () => {
