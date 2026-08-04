@@ -48,3 +48,14 @@ test("recognizes a boolean global option before the command", () => {
   assert.equal(arguments_.getBoolean("json"), true);
   assert.deepEqual(arguments_.positionals, ["runtimes"]);
 });
+
+test("treats --version as an install option after a command", () => {
+  const arguments_ = parseArguments([
+    "install",
+    "llama.cpp",
+    "--version",
+    "b10000",
+  ]);
+
+  assert.equal(arguments_.getString("version"), "b10000");
+});

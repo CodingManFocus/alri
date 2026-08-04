@@ -146,6 +146,15 @@ export function parseArguments(argv: readonly string[]): CliArguments {
     }
 
     const optionName = toCamelCase(rawName);
+    if (
+      optionName === "version" &&
+      positionals.length > 0 &&
+      nextTokenAcceptsValue(argv[index + 1])
+    ) {
+      addOption(options, optionName, argv[index + 1] as string);
+      index += 1;
+      continue;
+    }
     if (booleanOptionNames.has(optionName)) {
       addOption(options, optionName, true);
       continue;
@@ -196,4 +205,8 @@ function toCamelCase(value: string): string {
   return value.replace(/-([a-z0-9])/gu, (_, character: string) =>
     character.toUpperCase(),
   );
+}
+
+function nextTokenAcceptsValue(value: string | undefined): value is string {
+  return value !== undefined && !value.startsWith("-");
 }

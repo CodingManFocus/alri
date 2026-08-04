@@ -24,5 +24,12 @@ Runtime names:
   vllm                   Beta; Linux
 
 Run "alri <command> --help" for command-specific help.
-`;
 
+Install options:
+  --version <tag>        Exact llama.cpp tag, or latest (default)
+  --backend <name>       auto, cpu, metal, cuda, vulkan, rocm, openvino,
+                         sycl, hip, or opencl
+  --cuda-version <ver>   Windows CUDA runtime variant, such as 12.4
+  --sycl-precision <p>   Linux SYCL precision: fp32 (default) or fp16
+  --reinstall            Atomically replace an existing matching install
+`;

@@ -15,6 +15,10 @@ export class CliOutput {
     this.stderr = options.stderr ?? process.stderr;
   }
 
+  public get isJson(): boolean {
+    return this.json;
+  }
+
   public line(message = ""): void {
     this.stdout.write(`${message}\n`);
   }
@@ -35,6 +39,12 @@ export class CliOutput {
     }
 
     this.stderr.write(`warning: ${message}\n`);
+  }
+
+  public progress(message: string): void {
+    if (!this.json) {
+      this.stderr.write(`${message}\n`);
+    }
   }
 
   public failure(
@@ -62,4 +72,3 @@ export class CliOutput {
     stream.write(`${JSON.stringify(value, null, 2)}\n`);
   }
 }
-

@@ -11,7 +11,8 @@ export type RuntimeBackend =
   | "rocm"
   | "openvino"
   | "sycl"
-  | "hip";
+  | "hip"
+  | "opencl";
 
 export interface RuntimeDescriptor {
   readonly name: RuntimeName;
@@ -39,4 +40,3 @@ export interface RuntimeInstallRecord {
 export function isRuntimeName(value: string): value is RuntimeName {
   return runtimeNames.includes(value as RuntimeName);
 }
-
