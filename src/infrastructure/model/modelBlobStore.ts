@@ -106,13 +106,15 @@ export class ModelBlobStore {
   public async verifyExistingBlob(
     blobPath: string,
     expectedSha256: string,
+    signal?: AbortSignal,
   ): Promise<void> {
+    signal?.throwIfAborted();
     const fileStats = await lstat(blobPath);
     if (!fileStats.isFile()) {
       throw invalidBlob(blobPath, "is not a regular file");
     }
 
-    const actualSha256 = await calculateFileSha256(blobPath);
+    const actualSha256 = await calculateFileSha256(blobPath, signal);
     if (actualSha256 !== normalizeSha256(expectedSha256)) {
       throw invalidBlob(blobPath, "does not match its content-addressed name");
     }

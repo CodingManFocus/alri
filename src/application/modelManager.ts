@@ -128,6 +128,7 @@ export class ModelManager {
             ...(request.expectedSha256 === undefined
               ? {}
               : { expectedSha256: request.expectedSha256 }),
+            ...(request.signal === undefined ? {} : { signal: request.signal }),
           })
         : await this.resolveRemote(reference, {
             ...(request.expectedSha256 === undefined
@@ -166,7 +167,7 @@ export class ModelManager {
     );
 
     if (reference.kind === "registered") {
-      return await this.resolveRegistered(reference, options.expectedSha256);
+      return await this.resolveRegistered(reference, options);
     }
     if (reference.kind === "local") {
       return await this.resolveLocal(reference, {
@@ -174,6 +175,7 @@ export class ModelManager {
         ...(options.expectedSha256 === undefined
           ? {}
           : { expectedSha256: options.expectedSha256 }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
       });
     }
 
@@ -186,8 +188,9 @@ export class ModelManager {
 
   private async resolveRegistered(
     reference: Extract<ModelReference, { readonly kind: "registered" }>,
-    expectedSha256Value: string | undefined,
+    options: ResolveModelOptions,
   ): Promise<ResolvedModel> {
+    throwIfAborted(options.signal);
     const record = await this.registry.get(reference.name);
     if (record === undefined) {
       throw new AlriError(`Registered model was not found: ${reference.name}`, {
@@ -225,7 +228,7 @@ export class ModelManager {
       );
     }
 
-    const expectedSha256 = normalizeOptionalSha256(expectedSha256Value);
+    const expectedSha256 = normalizeOptionalSha256(options.expectedSha256);
     if (
       expectedSha256 !== undefined &&
       expectedSha256 !== record.sha256
@@ -235,7 +238,10 @@ export class ModelManager {
         { code: "integrityMismatch" },
       );
     }
-    const actualSha256 = await calculateFileSha256(record.localPath);
+    const actualSha256 = await calculateFileSha256(
+      record.localPath,
+      options.signal,
+    );
     requireMatchingSha256(actualSha256, record.sha256, record.localPath);
 
     return {
@@ -257,13 +263,15 @@ export class ModelManager {
     options: {
       readonly copy: boolean;
       readonly expectedSha256?: string;
+      readonly signal?: AbortSignal;
     },
   ): Promise<ResolvedModel> {
+    throwIfAborted(options.signal);
     const expectedSha256 = normalizeOptionalSha256(options.expectedSha256);
     const info = await this.ggufInspector.inspect(reference.path);
 
     if (!options.copy) {
-      const sha256 = await calculateFileSha256(reference.path);
+      const sha256 = await calculateFileSha256(reference.path, options.signal);
       if (expectedSha256 !== undefined) {
         requireMatchingSha256(sha256, expectedSha256, reference.path);
       }
@@ -285,8 +293,9 @@ export class ModelManager {
     const temporaryPath = this.blobStore.getTemporaryPath(this.createId());
     try {
       await this.blobStore.copyToTemporary(reference.path, temporaryPath);
+      throwIfAborted(options.signal);
       const copiedInfo = await this.ggufInspector.inspect(temporaryPath);
-      const sha256 = await calculateFileSha256(temporaryPath);
+      const sha256 = await calculateFileSha256(temporaryPath, options.signal);
       if (expectedSha256 !== undefined) {
         requireMatchingSha256(sha256, expectedSha256, reference.path);
       }
@@ -355,7 +364,11 @@ export class ModelManager {
         (await this.blobStore.hasBlob(expectedSha256))
       ) {
         const blobPath = this.blobStore.getBlobPath(expectedSha256);
-        await this.blobStore.verifyExistingBlob(blobPath, expectedSha256);
+        await this.blobStore.verifyExistingBlob(
+          blobPath,
+          expectedSha256,
+          options.signal,
+        );
         const info = await this.ggufInspector.inspect(blobPath);
         if (
           huggingFaceResolution?.expectedSize !== undefined &&
