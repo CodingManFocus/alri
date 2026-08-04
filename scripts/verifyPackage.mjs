@@ -37,6 +37,7 @@ async function verifyPackage(rootDirectory) {
     [
       "pack",
       "--json",
+      "--dry-run=false",
       "--ignore-scripts=false",
       "--foreground-scripts=false",
       "--pack-destination",
@@ -62,6 +63,7 @@ async function verifyPackage(rootDirectory) {
   runNpm(
     [
       "install",
+      "--dry-run=false",
       "--offline",
       "--ignore-scripts",
       "--no-audit",
