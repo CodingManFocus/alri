@@ -31,6 +31,15 @@ export class FileLock {
     const isProcessAlive = options.isProcessAlive ?? defaultIsProcessAlive;
     const staleAfterMilliseconds =
       options.staleAfterMilliseconds ?? 30 * 60 * 1_000;
+    if (
+      !Number.isSafeInteger(staleAfterMilliseconds) ||
+      staleAfterMilliseconds < 0
+    ) {
+      throw new AlriError(
+        "staleAfterMilliseconds must be a non-negative integer.",
+        { code: "invalidArguments" },
+      );
+    }
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const token = randomUUID();
@@ -55,10 +64,11 @@ export class FileLock {
 
         const current = await readLockContents(lockPath);
         const age = now().getTime() - Date.parse(current.createdAt);
+        const ownerIsAlive = isProcessAlive(current.processId);
         if (
           attempt === 0 &&
-          age >= staleAfterMilliseconds &&
-          !isProcessAlive(current.processId)
+          !ownerIsAlive &&
+          age >= -staleAfterMilliseconds
         ) {
           await rm(lockPath, { force: true });
           continue;
