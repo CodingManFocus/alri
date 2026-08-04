@@ -3,16 +3,27 @@ import { AlriError } from "../domain/errors.js";
 type OptionValue = string | boolean | readonly string[];
 
 const booleanOptionNames = new Set([
+  "allowNetwork",
+  "cachePrompt",
+  "continuousBatching",
+  "contextShift",
+  "copy",
   "detach",
   "dryRun",
   "follow",
   "force",
   "help",
   "json",
+  "metrics",
+  "mlock",
+  "mmap",
   "offline",
   "reinstall",
+  "slots",
+  "trustRemoteCode",
   "verbose",
   "version",
+  "warmup",
   "yes",
 ]);
 

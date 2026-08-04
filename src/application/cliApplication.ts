@@ -12,11 +12,17 @@ import type { CliOutput } from "../cli/output.js";
 import { ProgressRenderer } from "../cli/progressRenderer.js";
 import type { DoctorService } from "./doctor.js";
 import type { RuntimeInstallationStore } from "../infrastructure/runtimeInstallationStore.js";
+import type { ModelCliCommand } from "./modelCliCommand.js";
+import type { RuntimeToolCliCommand } from "./runtimeToolCliCommand.js";
+import type { ServeCliCommand } from "./serveCliCommand.js";
 
 export interface CliApplicationServices {
   readonly llamaCppInstaller?: LlamaCppInstaller;
   readonly installationStore?: RuntimeInstallationStore;
   readonly doctorService?: DoctorService;
+  readonly modelCliCommand?: ModelCliCommand;
+  readonly serveCliCommand?: ServeCliCommand;
+  readonly runtimeToolCliCommand?: RuntimeToolCliCommand;
 }
 
 const runtimeBackends = new Set<RuntimeBackend>([
@@ -52,10 +58,14 @@ export class CliApplication {
       return;
     }
 
+    if (command === undefined || command === "help") {
+      this.output.line(rootHelp.trimEnd());
+      return;
+    }
+
     if (
-      command === undefined ||
-      command === "help" ||
-      arguments_.getBoolean("help")
+      arguments_.getBoolean("help") &&
+      !["models", "serve", "run"].includes(command)
     ) {
       this.output.line(rootHelp.trimEnd());
       return;
@@ -75,6 +85,30 @@ export class CliApplication {
     if (command === "doctor") {
       arguments_.assertOnlyOptions(["help", "json", "version"]);
       await this.runDoctor();
+      return;
+    }
+
+    if (command === "models") {
+      await requireService(
+        this.services.modelCliCommand,
+        "Model management",
+      ).run(arguments_);
+      return;
+    }
+
+    if (command === "serve") {
+      await requireService(
+        this.services.serveCliCommand,
+        "Model serving",
+      ).run(arguments_);
+      return;
+    }
+
+    if (command === "run") {
+      await requireService(
+        this.services.runtimeToolCliCommand,
+        "Runtime tool execution",
+      ).run(arguments_);
       return;
     }
 
@@ -226,4 +260,13 @@ export class CliApplication {
     this.output.line(installed.directory);
   }
 
+}
+
+function requireService<T>(service: T | undefined, name: string): T {
+  if (service === undefined) {
+    throw new AlriError(`${name} is not configured.`, {
+      code: "unexpected",
+    });
+  }
+  return service;
 }

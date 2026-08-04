@@ -1,10 +1,16 @@
 import { CliApplication } from "../application/cliApplication.js";
 import { DoctorService } from "../application/doctor.js";
+import { LlamaCppForegroundServer } from "../application/foregroundServer.js";
+import { ModelCliCommand } from "../application/modelCliCommand.js";
+import { ModelManager } from "../application/modelManager.js";
+import { RuntimeToolCliCommand } from "../application/runtimeToolCliCommand.js";
+import { ServeCliCommand } from "../application/serveCliCommand.js";
 import type { CliOutput } from "../cli/output.js";
 import { resolveAppPaths } from "../infrastructure/appPaths.js";
 import { extractArchive } from "../infrastructure/archive/archiveExtractor.js";
 import { HttpClient } from "../infrastructure/http/index.js";
 import { CommandRunner } from "../infrastructure/process/commandRunner.js";
+import { ForegroundProcess } from "../infrastructure/process/foregroundProcess.js";
 import { RuntimeInstallationStore } from "../infrastructure/runtimeInstallationStore.js";
 import { CommandProbe } from "../infrastructure/system/commandProbe.js";
 import { LlamaCppInstaller } from "../runtime/llamaCpp/llamaCppInstaller.js";
@@ -37,10 +43,26 @@ export function createCliApplication(output: CliOutput): CliApplication {
     new CommandProbe(commandRunner),
     installationStore,
   );
+  const modelManager = new ModelManager({ paths, httpClient });
+  const modelCliCommand = new ModelCliCommand(output, modelManager);
+  const serveCliCommand = new ServeCliCommand(
+    output,
+    modelManager,
+    installationStore,
+    new LlamaCppForegroundServer(),
+  );
+  const runtimeToolCliCommand = new RuntimeToolCliCommand(
+    output,
+    installationStore,
+    new ForegroundProcess(),
+  );
 
   return new CliApplication(output, {
     llamaCppInstaller,
     installationStore,
     doctorService,
+    modelCliCommand,
+    serveCliCommand,
+    runtimeToolCliCommand,
   });
 }
